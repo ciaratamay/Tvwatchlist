@@ -1,0 +1,766 @@
+import * as L from './logic.js';
+import * as DB from './db.js';
+import * as TV from './tvmaze.js';
+
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const icon = n => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const TABS = { new: 'New', upcoming: 'Upcoming', all: 'All shows', todo: 'To watch' };
+const DAY = 864e5;
+
+const defaults = () => ({
+  v: 2, tab: 'new', layout: 'rows', upcomingTodo: false, lastCheck: 0, lastBackup: 0,
+  filters: L.FILTERS.filter(f => !f.off).map(f => f.key), sorts: L.SORTS.filter(s => !s.off).map(s => s.key),
+  tabs: {
+    new: { f: L.newFilter(), sort: [{ key: 'newest', dir: 'desc' }] },
+    upcoming: { f: L.newFilter(), sort: [] },
+    all: { f: L.newFilter(), sort: [{ key: 'lastWatched', dir: 'desc' }] },
+    todo: { f: L.newFilter(), sort: [{ key: 'priority', dir: 'desc' }, { key: 'added', dir: 'desc' }] }
+  }, views: []
+});
+let set = defaults(), tags = [], items = new Map(), today = L.isoDate(new Date());
+const q = { new: '', upcoming: '', all: '', todo: '' };
+const expanded = new Set();
+let checking = '', installEvt = null;
+
+/* ---------- saving ---------- */
+const failed = e => { console.error(e); toast("That didn't save. Your device may be out of storage."); };
+const saveSet = () => DB.setKV('settings', set).catch(failed);
+const saveTags = () => DB.setKV('tags', tags).catch(failed);
+const rederive = it => { it.d = L.derive(it.show, it.mine, today); };
+function save(it) { rederive(it); items.set(it.id, it); return DB.putShow(it).catch(failed); }
+function act(it, change, msg) { // change your data for a show, with undo
+  const before = structuredClone(it.mine);
+  change(it.mine); rederive(it);
+  if (it.mine.status === 'watching' && it.show.status === 'Ended' && it.d.out.length && !it.d.unwatched.length && !it.d.nextAir) {
+    it.mine.status = 'watched'; msg = `Finished ${it.show.name}. Moved to Watched`;
+  }
+  save(it); render(); renderSheet();
+  if (msg) toast(msg, () => { it.mine = before; save(it); render(); renderSheet(); });
+}
+const tickAll = (it, eps, when) => { for (const e of eps) it.mine.watched[e.id] ??= when; };
+function setStatus(it, status) {
+  act(it, m => {
+    const was = m.status; m.status = status;
+    if (status === 'watched') {
+      if (!it.show.fetchedAt && it.show.tvmazeId) m.markAll = Date.now();
+      else if (was !== 'watched') tickAll(it, it.d.unwatched, Date.now());
+    } else delete m.markAll;
+  }, `${it.show.name}: ${L.STATUSES[status]}`);
+}
+function tick(it, eps, on) {
+  const name = `${it.show.name} ${L.epRange(eps)}`;
+  act(it, m => {
+    for (const e of eps) if (on) m.watched[e.id] ??= Date.now(); else delete m.watched[e.id];
+    if (on && ['todo', 'paused', 'dropped'].includes(m.status)) m.status = 'watching';
+    if (!on && m.status === 'watched') m.status = 'watching';
+  }, `${name} ${on ? 'watched' : 'not watched'}`);
+}
+
+/* ---------- TVmaze data ---------- */
+function applyShow(it, fresh) {
+  const news = L.newlyDated(it.show, fresh, today);
+  it.mine.watched = L.carryWatched(it.show, fresh, it.mine.watched);
+  it.show = fresh; rederive(it);
+  if (news) it.mine.news = { date: news.premiere, season: news.n, at: Date.now() };
+  if ('markAll' in it.mine) { tickAll(it, it.d.unwatched, it.mine.markAll); delete it.mine.markAll; }
+  return save(it);
+}
+const loading = new Set();
+async function refresh(it, urgent) {
+  const key = it.id;
+  if (loading.has(key)) return;
+  loading.add(key);
+  try {
+    const fresh = await TV.loadShow(it.show.tvmazeId, urgent);
+    const now = items.get(key); // it may have been edited, restored over or removed while loading
+    if (now && now.show.tvmazeId === fresh.tvmazeId) { await applyShow(now, fresh); renderSoon(); }
+  } finally { loading.delete(key); }
+}
+async function checkAll(force) {
+  if (checking || !navigator.onLine) { if (force && !checking) toast("You're offline. Try again when you're connected."); return; }
+  const linked = [...items.values()].filter(i => i.show.tvmazeId);
+  let due = linked.filter(i => !i.show.fetchedAt);
+  checking = 'Checking for new dates';
+  renderTools();
+  let bad = 0;
+  try {
+    const age = Date.now() - set.lastCheck, others = linked.filter(i => i.show.fetchedAt);
+    if ((force || age > 4 * 36e5) && others.length) {
+      if (force || age > 27 * DAY) due = due.concat(others);
+      else {
+        const ch = await TV.changedSince(age < 0.9 * DAY ? 'day' : age < 6 * DAY ? 'week' : 'month');
+        due = due.concat(others.filter(i => ch[i.show.tvmazeId] > i.show.updated ||
+          (i.show.status !== 'Ended' && Date.now() - i.show.fetchedAt > 7 * DAY)));
+      }
+    }
+    for (let n = 0; n < due.length; n++) {
+      checking = `Updating ${n + 1} of ${due.length}`; renderTools();
+      try { await refresh(due[n]); } catch (e) { if (e.status !== 404) { bad++; if (!navigator.onLine || bad > 4) break; } }
+    }
+    if (!bad) { set.lastCheck = Date.now(); saveSet(); }
+  } catch (e) { bad++; console.warn(e); }
+  checking = '';
+  render();
+  if (force) toast(bad ? "Some shows couldn't be updated. Try again shortly." : 'Everything is up to date');
+}
+const findTm = id => [...items.values()].find(i => i.show.tvmazeId === id);
+function addShow(show, over) {
+  const have = show.tvmazeId && findTm(show.tvmazeId);
+  if (have) return have;
+  const it = { id: show.tvmazeId ? 'tm' + show.tvmazeId : 'm' + uid(), show, mine: L.newMine(over) };
+  if (items.has(it.id)) it.id += uid();
+  if (it.mine.status === 'watched' && show.tvmazeId) it.mine.markAll = 0; // 0 = watched, date unknown
+  save(it);
+  return it;
+}
+const fetchNew = async list => { for (const it of list) if (!it.show.fetchedAt && it.show.tvmazeId) { try { await refresh(it, true); } catch (e) { console.warn(e); } } };
+const blankShow = o => ({ tvmazeId: null, name: '', year: null, endYear: null, poster: null, network: '', status: 'Ended', type: '', genres: [], language: '', runtime: null, score: null, summary: '', url: null, updated: 0, episodes: [], seasons: [], fetchedAt: 0, ...o });
+
+/* ---------- which shows are on each tab ---------- */
+function inTab(it, tab) {
+  const s = it.mine.status, live = s === 'watching' || s === 'watched';
+  if (tab === 'new') return live && it.d.unwatched.length > 0;
+  if (tab === 'upcoming') return (live || (set.upcomingTodo && s === 'todo')) && (it.d.upcoming.dated.length > 0 || it.d.upcoming.undated.length > 0);
+  return tab === 'all' || s === 'todo';
+}
+const tabFilters = tab => set.filters.filter(k => !(tab === 'todo' && k === 'status'));
+function visible(tab = set.tab) {
+  const t = set.tabs[tab];
+  const list = [...items.values()].filter(i => inTab(i, tab) && L.matches(i, t.f, tabFilters(tab)) && L.matchesText(i, q[tab], tags));
+  return L.sortItems(list, t.sort, set.sorts);
+}
+function upcomingRows(list) {
+  const monday = L.addDays(today, -((L.parseISO(today).getDay() + 6) % 7));
+  const w1 = L.addDays(monday, 7), w2 = L.addDays(monday, 14);
+  const g = { 'This week': [], 'Next week': [], Later: [], 'Renewed, no date yet': [] };
+  for (const it of list) {
+    const { dated, undated } = it.d.upcoming, later = dated.filter(x => x.date >= w2);
+    for (const x of dated) if (x.date < w2) g[x.date < w1 ? 'This week' : 'Next week'].push({ it, ...x });
+    if (later.length) g.Later.push({ it, ...later[0], then: later.length - 1, until: later.at(-1).date });
+    for (const season of undated) g['Renewed, no date yet'].push({ it, season });
+  }
+  for (const k in g) g[k].sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.it.show.name.localeCompare(b.it.show.name));
+  return g;
+}
+
+/* ---------- small pieces ---------- */
+const fmt = (s, o = {}) => L.parseISO(s).toLocaleDateString('en-IE', { day: 'numeric', month: 'short', ...(s.slice(0, 4) !== today.slice(0, 4) ? { year: 'numeric' } : {}), ...o });
+const when = s => { const n = L.daysBetween(s, today); return n === 0 ? 'today' : n === 1 ? 'yesterday' : n === -1 ? 'tomorrow' : fmt(s); };
+const posterOf = it => it.mine?.poster || it.show.poster;
+const poster = it => { const p = posterOf(it); return p ? `<img class="poster" src="${esc(p)}" alt="" loading="lazy" decoding="async">` : `<span class="poster" aria-hidden="true">${esc(it.show.name.replace(/^the /i, '').slice(0, 1).toUpperCase())}</span>`; };
+const stars = r => r ? `<span class="stars" role="img" aria-label="${r} out of 5 stars">★★★★★<i style="width:${r * 20}%">★★★★★</i></span>` : '';
+const colour = n => `var(--c${(n | 0) % 6})`;
+const tagDots = m => m.tags.map(id => tags.find(t => t.id === id)).filter(Boolean).map(t => `<span><i class="dot" style="background:${colour(t.colour)}"></i>${esc(t.name)}</span>`).join('');
+const fromText = m => m.from?.length ? `<span>From ${esc(m.from.join(', '))}</span>` : '';
+const title = s => `<span class="name">${esc(s.name)}${s.year ? ` <span class="yr">${s.year}</span>` : ''}</span>`;
+const btn = (a, label, cls = '', attrs = '') => `<button type="button" class="btn ${cls}" data-a="${a}" ${attrs}>${label}</button>`;
+const openBtn = (it, inner) => `<button type="button" class="open" data-a="show" data-id="${esc(it.id)}">${poster(it)}<span class="info">${inner}</span></button>`;
+const freshNews = it => it.mine.news && Date.now() - it.mine.news.at < 14 * DAY && it.mine.news.date > today;
+
+/* ---------- main screen ---------- */
+function render() { renderTop(); renderTools(); renderList(); }
+let soon; const renderSoon = () => { clearTimeout(soon); soon = setTimeout(() => { render(); if (sheet?.live) renderSheet(); }, 120); };
+
+function renderTop() {
+  $('#top').innerHTML = `<div class="bar"><h1>TV watchlist</h1>
+    <button type="button" class="addb" data-a="add">${icon('plus')}Add</button>
+    <button type="button" class="icon" data-a="settings" aria-label="Settings">${icon('gear')}</button></div>`;
+  const n = [...items.values()].filter(i => inTab(i, 'new') && i.d.newest && L.daysBetween(i.d.newest, today) < 7).length;
+  $('#nav').innerHTML = Object.entries(TABS).map(([k, v]) => `<button type="button" data-a="tab" data-v="${k}" ${set.tab === k ? 'aria-current="page"' : ''}>${icon(k)}${v}${k === 'new' && n ? `<span class="badge" title="Out in the last 7 days">${n}</span>` : ''}</button>`).join('');
+}
+const activeGroups = tab => { const f = set.tabs[tab].f; return tabFilters(tab).flatMap(k => { const g = f.groups[k]; return g ? [...g.inc.map(v => [k, v, 'inc']), ...g.exc.map(v => [k, v, 'exc'])] : []; }); };
+function renderTools() {
+  const tab = set.tab, t = set.tabs[tab], act = activeGroups(tab);
+  const el = $('#tools'), focused = document.activeElement?.id === 'q', pos = focused && document.activeElement.selectionStart;
+  const rule = t.sort.find(r => set.sorts.includes(r.key));
+  const views = set.views.filter(v => v.tab === tab);
+  const quick = tab === 'all' || tab === 'todo' ? tags : [];
+  const g = t.f.groups.tags;
+  const others = act.filter(([k]) => !(k === 'tags' && quick.length));
+  el.innerHTML = `<div class="tools">
+    <input id="q" class="search" type="search" placeholder="Find in ${esc(TABS[tab])}" aria-label="Find in ${esc(TABS[tab])}" value="${esc(q[tab])}">
+    ${btn('filters', act.length ? `Filter (${act.length})` : 'Filter')}
+    ${tab === 'upcoming' ? '' : btn('sorts', rule ? `Sort: ${esc(L.sortDef(rule.key).label)}` : 'Sort')}
+  </div>
+  ${views.length ? `<div class="chips row" aria-label="Saved views">${views.map(v => `<button type="button" class="chip" data-a="useView" data-id="${v.id}">${esc(v.name)}</button>`).join('')}</div>` : ''}
+  ${quick.length && set.filters.includes('tags') ? `<div class="chips row" aria-label="Tags">${quick.map(x => chip('tags', x.id, g)).join('')}</div>` : ''}
+  ${others.length ? `<div class="chips row" aria-label="Active filters">${others.map(([k, v, c]) => `<button type="button" class="chip ${c}" data-a="unfilter" data-k="${k}" data-v="${esc(v)}" aria-label="Remove filter ${esc(L.optionName(k, v, tags))}">${esc(L.optionName(k, v, tags))} <span aria-hidden="true">×</span></button>`).join('')}</div>` : ''}`;
+  if (focused) { const i = $('#q'); i.focus(); try { i.setSelectionRange(pos, pos); } catch { /* not supported */ } }
+}
+const chip = (k, v, g) => {
+  const st = g?.inc.includes(v) ? 'inc' : g?.exc.includes(v) ? 'exc' : '';
+  const tag = k === 'tags' && tags.find(t => t.id === v);
+  return `<button type="button" class="chip ${st}" data-a="chip" data-k="${k}" data-v="${esc(v)}" aria-pressed="${st === 'inc'}"${st === 'exc' ? ` aria-label="${esc(L.optionName(k, v, tags))}, hidden"` : ''}>${tag ? `<i class="dot" style="background:${colour(tag.colour)}"></i>` : ''}${esc(L.optionName(k, v, tags))}</button>`;
+};
+function renderList() {
+  const tab = set.tab, list = visible(), total = [...items.values()].filter(i => inTab(i, tab)).length;
+  const el = $('#list');
+  if (!total) { el.innerHTML = emptyState(tab); return; }
+  const n = tab === 'new' ? `${plural(list.reduce((a, i) => a + i.d.unwatched.length, 0), 'episode')} from ${plural(list.length, 'show')}` : plural(list.length, 'show');
+  const head = `<div class="count"><span class="soft">${n}${list.length < total ? ` of ${total}` : ''}${checking ? `. ${checking}…` : ''}</span><span class="acts">
+    ${tab === 'all' || tab === 'todo' ? `<button type="button" class="link" data-a="layout">${set.layout === 'rows' ? 'Posters' : 'List'}</button>` : ''}
+    ${tab === 'todo' && list.length > 1 ? '<button type="button" class="link" data-a="pick">Pick for me</button>' : ''}
+    ${list.length ? '<button type="button" class="link" data-a="export">Export</button>' : ''}</span></div>`;
+  if (!list.length) { el.innerHTML = head + `<div class="empty"><h2>Nothing matches</h2><p>Your filters or search are hiding all ${total}.</p>${btn('clear', 'Clear filters', 'main')}</div>`; return; }
+  el.innerHTML = head + (tab === 'new' ? newList(list) : tab === 'upcoming' ? upcomingList(list) : set.layout === 'grid' ? gridList(list) : `<ul class="rows">${list.map(tab === 'todo' ? todoRow : allRow).join('')}</ul>`);
+}
+const emptyState = tab => {
+  const none = !items.size;
+  const [h, p, b] = {
+    new: none ? ['Add what you’re watching', 'Search for a show and its episodes, air dates and poster fill in. Unwatched episodes land here.', btn('add', 'Add a show', 'main')] : ['You’re all caught up', 'Episodes show up here on the day they air.', ''],
+    upcoming: ['Nothing on the way', 'New seasons and weekly episodes appear here once a show you watch is renewed or has dates.', ''],
+    all: ['No shows yet', 'Everything you add ends up here, with your ratings and tags.', btn('add', 'Add a show', 'main')],
+    todo: ['Your list is empty', 'Search for a show, or paste a list of recommendations and they’ll all be looked up.', btn('paste', 'Paste a list', 'main')]
+  }[tab];
+  return `<div class="empty" style="margin-top:14px"><h2>${h}</h2><p>${p}</p>${b}</div>`;
+};
+function newList(list) {
+  const row = it => {
+    const { unwatched: u, newest } = it.d, e = u[0], open = expanded.has(it.id), rest = u.slice(1, open ? 31 : 1);
+    return `<li class="wrap">${openBtn(it, `${title(it.show)}<span>${L.epCode(e)} ${esc(e.name)}</span><span class="tagline"><span>${e.date ? `Aired ${when(e.date)}` : 'Out now'}</span>${u.length > 1 && newest && newest !== e.date ? `<span>Latest ${when(newest)}</span>` : ''}</span>`)}
+      <button type="button" class="tick" data-a="tick" data-id="${esc(it.id)}" data-e="${e.id}" aria-label="Mark ${esc(it.show.name)} ${L.epCode(e)} watched">${icon('check')}</button>
+      ${u.length > 1 ? `<div class="more">${open ? `<ul class="eps">${rest.map(x => `<li><label><input type="checkbox" data-c="ep" data-id="${esc(it.id)}" data-e="${x.id}"><span class="t">${L.epCode(x)} ${esc(x.name)}</span></label><span class="small soft">${x.date ? when(x.date) : ''}</span></li>`).join('')}</ul>${u.length > 31 ? `<p class="small soft">And ${u.length - 31} more. Open the show to see them all.</p>` : ''}` : ''}
+        <span class="hstack" style="gap:18px"><button type="button" class="link small" data-a="expand" data-id="${esc(it.id)}" aria-expanded="${open}">${open ? 'Show less' : `${u.length - 1} more to watch`}</button>${open ? `<button type="button" class="link small" data-a="tickAll" data-id="${esc(it.id)}">Mark all ${u.length} watched</button>` : ''}</span></div>` : ''}</li>`;
+  };
+  if (set.tabs.new.sort[0]?.key !== 'newest' || set.tabs.new.sort[0].dir !== 'desc') return `<ul class="rows">${list.map(row).join('')}</ul>`;
+  const fresh = i => i.d.newest && L.daysBetween(i.d.newest, today) < 7;
+  return [['Out in the last 7 days', list.filter(fresh)], ['Still to watch', list.filter(i => !fresh(i))]].filter(x => x[1].length)
+    .map(([h, l]) => `<section><h2>${h}</h2><ul class="rows">${l.map(row).join('')}</ul></section>`).join('');
+}
+function whatsOn(r) { return r.own ? 'Date you added' : r.eps?.length ? L.epRange(r.eps) + (r.eps.length === 1 && r.eps[0].name && !/^(episode \d+|tba|tbd)$/i.test(r.eps[0].name) ? ` ${r.eps[0].name}` : '') : `Season ${r.season}`; }
+function upcomingList(list) {
+  return Object.entries(upcomingRows(list)).filter(([, r]) => r.length).map(([h, rows]) => `<section><h2>${h}</h2><ul class="rows">${rows.map(r => {
+    const d = r.date && L.parseISO(r.date);
+    return `<li>${d ? `<span class="date"><b>${d.getDate()}</b><span class="small">${h.includes('week') ? d.toLocaleDateString('en-IE', { weekday: 'short' }) : d.toLocaleDateString('en-IE', { month: 'short' })}${d.getFullYear() !== +today.slice(0, 4) && !h.includes('week') ? `<br>${d.getFullYear()}` : ''}</span></span>` : ''}
+      ${openBtn(r.it, `${title(r.it.show)}<span>${esc(whatsOn(r))}</span><span class="tagline">${r.premiere ? '<span class="flag">Season start</span>' : ''}${r.finale ? '<span class="flag fin">Season finale</span>' : ''}${freshNews(r.it) && r.season === r.it.mine.news.season ? '<span class="flag fresh">Date just announced</span>' : ''}${r.then ? `<span>then ${r.then} more to ${fmt(r.until)}</span>` : ''}${r.it.show.network ? `<span>${esc(r.it.show.network)}</span>` : ''}</span>`)}</li>`;
+  }).join('')}</ul></section>`).join('');
+}
+const progressText = it => { const { out, unwatched, nextAir } = it.d; return !out.length ? '' : it.d.seenCount && unwatched.length ? `${unwatched.length} left` : !unwatched.length && it.mine.status === 'watching' ? (nextAir ? `Caught up, next ${when(nextAir)}` : 'Caught up') : ''; };
+function allRow(it) {
+  const { mine: m, show: s } = it;
+  return `<li>${openBtn(it, `${title(s)}<span class="tagline"><span><strong>${L.STATUSES[m.status]}</strong></span>${stars(m.rating)}${progressText(it) ? `<span>${progressText(it)}</span>` : ''}</span>
+    <span class="tagline">${it.d.lastWatched ? `<span>Watched ${when(L.isoDate(new Date(it.d.lastWatched)))}</span>` : ''}${s.genres.length ? `<span>${esc(s.genres.slice(0, 3).join(', '))}</span>` : ''}${fromText(m)}${tagDots(m)}</span>`)}</li>`;
+}
+function todoRow(it) {
+  const { mine: m, show: s } = it, p = m.priority || 0;
+  const facts = [s.genres.slice(0, 3).join(', '), it.d.out.length && plural(it.d.out.length, 'episode'), s.runtime && `${s.runtime} min`].filter(Boolean);
+  return `<li>${openBtn(it, `${title(s)}<span class="tagline">${facts.map(x => `<span>${esc(x)}</span>`).join('')}${fromText(m)}${tagDots(m)}</span>${m.notes ? `<span class="small note">${esc(m.notes)}</span>` : ''}`)}
+    <button type="button" class="pri p${p}" data-a="pri" data-id="${esc(it.id)}" aria-label="Priority for ${esc(s.name)}: ${L.PRIORITIES[p]}. Tap to change">${p ? L.PRIORITIES[p] : 'Priority'}</button></li>`;
+}
+const gridList = list => `<ul class="grid">${list.map(it => `<li><button type="button" data-a="show" data-id="${esc(it.id)}">${poster(it)}${title(it.show)}${stars(it.mine.rating)}${set.tab === 'todo' && it.mine.priority ? `<span class="small">${L.PRIORITIES[it.mine.priority]} priority</span>` : set.tab === 'all' ? `<span class="small soft">${L.STATUSES[it.mine.status]}</span>` : ''}</button></li>`).join('')}</ul>`;
+
+/* ---------- sheets ---------- */
+let sheet = null;
+const dlg = $('#sheet');
+function openSheet(s) {
+  sheet = s; $('#sheetIn').innerHTML = '';
+  if (!dlg.open) dlg.showModal();
+  dlg.append($('#toast'));
+  renderSheet();
+  const af = $('#sheetIn [data-focus]'); if (af) af.focus();
+}
+function closeSheet() { document.activeElement?.blur(); if (dlg.open) dlg.close(); }
+dlg.addEventListener('close', () => { sheet = null; $('#sheetIn').innerHTML = ''; document.body.append($('#toast')); render(); });
+dlg.addEventListener('cancel', () => document.activeElement?.blur());
+let downOnBackdrop = false;
+dlg.addEventListener('pointerdown', e => { downOnBackdrop = e.target === dlg; });
+dlg.addEventListener('click', e => { if (e.target === dlg && downOnBackdrop) closeSheet(); });
+
+const sel = n => n && (n.id ? '#' + CSS.escape(n.id) : n.dataset?.a || n.dataset?.c ? [...'acidkve'].filter(k => n.dataset[k] != null || (k === 'i' && n.dataset.id != null)).map(k => k === 'i' ? `[data-id="${CSS.escape(n.dataset.id)}"]` : k === 'd' ? '' : `[data-${k}="${CSS.escape(n.dataset[k])}"]`).join('') : '');
+function renderSheet() {
+  if (!sheet) return;
+  const [head, body, foot] = sheet.view();
+  const box = $('#sheetIn'), top = box.querySelector('.sb')?.scrollTop || 0;
+  const act = box.contains(document.activeElement) ? document.activeElement : null, key = sel(act), typed = act?.matches('input,textarea') && !act.matches('[type=checkbox]') ? act.value : null;
+  box.innerHTML = `<div class="sh"><h2>${esc(head)}</h2><button type="button" class="icon" data-a="close" aria-label="Close">${icon('x')}</button></div><div class="sb">${body}</div>${foot ? `<div class="sf">${foot}</div>` : ''}`;
+  box.querySelector('.sb').scrollTop = top;
+  const back = key && box.querySelector(key);
+  if (back) { if (typed != null && !back.dataset.reset) back.value = typed; back.focus({ preventScroll: true }); }
+}
+const DONE = btn('close', 'Done', 'main');
+
+/* one show */
+function showSheet(id) {
+  const it0 = items.get(id); if (!it0) return;
+  const first = it0.d.unwatched[0]?.s ?? it0.show.episodes.at(-1)?.s;
+  openSheet({ live: true, id, open: new Set(it0.mine.status === 'todo' ? [] : [first]), view() {
+    const it = items.get(id); if (!it) { setTimeout(closeSheet); return ['', '', '']; }
+    const { show: s, mine: m, d } = it, manual = !s.tvmazeId;
+    const nums = [...new Set([...s.episodes.map(e => e.s), ...s.seasons.map(x => x.n)])].sort((a, b) => a - b);
+    const up = d.upcoming, next = up.dated[0];
+    const facts = [s.type, s.genres.join(', '), s.network, s.runtime && `${s.runtime} min`, s.year && `${s.year}${s.endYear ? ` to ${s.endYear}` : ''}`].filter(Boolean);
+    const seasons = nums.map(n => {
+      const eps = s.episodes.filter(e => e.s === n), out = d.out.filter(e => e.s === n), seen = eps.filter(e => e.id in m.watched).length, open = this.open.has(n);
+      const info = s.seasons.find(x => x.n === n), full = out.length > 0 && out.every(e => e.id in m.watched);
+      return `<div class="season"><div class="hd">${out.length ? `<input type="checkbox" data-c="season" data-v="${n}" ${full ? 'checked' : ''} aria-label="All of season ${n} watched">` : '<span style="width:20px"></span>'}
+        <button type="button" data-a="season" data-v="${n}" aria-expanded="${open}"><span>Season ${n}</span><span class="hstack small soft">${eps.length ? `${seen} of ${eps.length}` : info?.premiere ? fmt(info.premiere) : 'No date yet'}${icon(open ? 'up' : 'down')}</span></button></div>
+        ${open ? `<ul class="eps">${eps.map(e => { const isOut = out.includes(e), on = e.id in m.watched; return `<li><label><input type="checkbox" data-c="ep" data-id="${esc(id)}" data-e="${e.id}" ${on ? 'checked' : ''} ${isOut || on ? '' : 'disabled'}><span class="t">${e.e ?? ''} ${esc(e.name)}<br><span class="small soft">${e.date ? fmt(e.date) : isOut ? '' : 'No date yet'}</span></span></label>${isOut && !on ? `<button type="button" class="link small" data-a="upTo" data-e="${e.id}">Up to here</button>` : ''}</li>`; }).join('')}</ul>${manual ? `<button type="button" class="link small" data-a="delSeason" data-v="${n}">Remove season ${n}</button>` : ''}` : ''}</div>`;
+    }).join('');
+    return [s.name, `<div class="hero">${poster(it)}<div class="info" style="align-content:start;gap:6px">
+        ${facts.map(x => `<span class="small">${esc(x)}</span>`).join('')}
+        <span class="small">${manual ? (s.status === 'Ended' ? 'Finished' : 'Still being made') : esc({ Running: 'Still running', Ended: 'Ended', 'To Be Determined': 'No word on another season', 'In Development': 'In development' }[s.status] || s.status)}${s.score ? `, ${s.score} out of 10 on TVmaze` : ''}</span>
+        ${next ? `<strong>${next.own ? '' : `${esc(whatsOn(next))}: `}${fmt(next.date, { weekday: 'short' })}</strong>` : up.undated.length ? `<strong>Season ${up.undated[0]} coming, no date yet</strong>` : ''}</div></div>
+      <div class="f"><span class="lab">List</span><div class="seg">${Object.entries(L.STATUSES).map(([k, v]) => `<button type="button" class="chip ${m.status === k ? 'inc' : ''}" data-a="status" data-v="${k}" aria-pressed="${m.status === k}">${v}</button>`).join('')}</div></div>
+      <div class="f"><span class="lab">My rating</span><div class="rate"><div class="set">${Array.from({ length: 10 }, (_, i) => { const v = (i + 1) / 2; return `<button type="button" class="h ${i % 2 ? 'r' : ''} ${m.rating >= v ? 'on' : ''}" data-a="rate" data-v="${v}" aria-label="${v} out of 5" aria-pressed="${m.rating === v}"><span>★</span></button>`; }).join('')}</div>${m.rating ? `<strong>${m.rating}</strong><button type="button" class="link small" data-a="rate" data-v="0">Clear</button>` : ''}</div></div>
+      <div class="f"><span class="lab">Tags</span>${tags.length ? `<div class="chips">${tags.map(t => `<button type="button" class="chip ${m.tags.includes(t.id) ? 'inc' : ''}" data-a="tag" data-v="${t.id}" aria-pressed="${m.tags.includes(t.id)}"><i class="dot" style="background:${colour(t.colour)}"></i>${esc(t.name)}</button>`).join('')}</div>` : ''}
+        <form class="hstack" data-f="newTag"><input type="text" id="newTag" name="name" maxlength="40" placeholder="New tag" aria-label="New tag" autocomplete="off" data-reset="1"><button class="btn">Add tag</button></form></div>
+      <div class="f"><span class="lab">Priority</span><div class="seg">${[3, 2, 1, 0].map(p => `<button type="button" class="chip ${(m.priority || 0) === p ? 'inc' : ''}" data-a="prio" data-v="${p}" aria-pressed="${(m.priority || 0) === p}">${L.PRIORITIES[p]}</button>`).join('')}</div></div>
+      <div class="f"><label for="from">Recommended by</label><input type="text" id="from" list="people" data-c="from" value="${esc((m.from || []).join(', '))}" placeholder="Separate names with commas" autocomplete="off">${peopleList()}</div>
+      <div class="f"><label for="notes">Notes</label><textarea id="notes" rows="3" data-c="notes">${esc(m.notes)}</textarea></div>
+      <div class="two"><div class="f"><label for="service">Where I watch it</label><input type="text" id="service" list="services" data-c="service" value="${esc(m.service)}" autocomplete="off"><datalist id="services">${[...new Set([...items.values()].map(i => i.mine.service).filter(Boolean))].map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>
+      <div class="f"><label for="lastSet">Last watched</label><input type="date" id="lastSet" max="${today}" data-c="lastSet" value="${d.lastWatched ? L.isoDate(new Date(d.lastWatched)) : ''}"></div></div>
+      <div class="f"><label for="ownDate">Next season date, if you know it and it’s not shown</label><input type="date" id="ownDate" data-c="ownDate" value="${esc(m.ownDate || '')}"></div>
+      ${s.summary ? `<div class="f"><span class="lab">About</span><p style="white-space:pre-line">${esc(s.summary)}</p></div>` : ''}
+      <div class="f"><span class="lab">Episodes</span>${seasons || `<p class="soft">${manual ? 'None added. That’s fine if you only want it on a list.' : s.fetchedAt ? 'TVmaze has no episodes listed yet.' : navigator.onLine ? 'Loading episodes…' : 'Episodes will load when you’re online.'}</p>`}</div>
+      ${manual ? `<form class="f" data-f="addSeason"><span class="lab">Add a season</span><div class="two"><div class="f"><label for="sn">Season number</label><input type="number" id="sn" name="n" min="1" max="99" value="${Math.max(0, ...nums) + 1}" data-reset="1" required></div><div class="f"><label for="sc">Episodes</label><input type="number" id="sc" name="count" min="1" max="200" value="8" required></div><div class="f"><label for="sd">First air date</label><input type="date" id="sd" name="date"></div><div class="f"><label for="sg">Released</label><select id="sg" name="gap"><option value="7">Weekly</option><option value="0">All at once</option><option value="1">Daily</option></select></div></div><p class="small soft">Leave the date empty if it’s already out.</p><button class="btn">Add season</button></form>` : `<p class="small soft">Data from <a href="${esc(s.url)}" target="_blank" rel="noopener" style="color:inherit">TVmaze</a></p>`}`,
+    `${btn('remove', 'Remove', 'warn left')}${manual ? btn('edit', 'Edit') + btn('link', 'Find on TVmaze') : btn('refresh', 'Update')}${DONE}`];
+  } });
+  if (it0.show.tvmazeId && !it0.show.fetchedAt) refresh(it0, true).catch(() => {});
+}
+
+/* add: search, paste, by hand */
+function addSheet(mode = 'search', linkId) {
+  const st = set.tab === 'todo' ? 'todo' : set.tab === 'all' ? 'watched' : 'watching';
+  openSheet({ kind: 'add', mode, linkId, status: mode === 'paste' ? 'todo' : st, q: linkId ? items.get(linkId).show.name : '', results: null, err: '', tags: [], from: '', priority: 0, rows: null, text: '', view() {
+    if (this.mode === 'paste') return pasteView(this);
+    const pick = linkId ? '' : `<div class="f"><span class="lab">Add to</span>${segStatus(this.status)}</div>`;
+    const res = this.err ? `<p class="bad">${esc(this.err)}</p>` : this.busy ? '<p class="soft">Searching…</p>' : !this.results ? '' : !this.results.length ? '<p>TVmaze has nothing by that name.</p>' :
+      `<ul class="rows">${this.results.map((s, i) => { const have = findTm(s.tvmazeId); return `<li>${poster({ show: s })}<span class="info">${title(s)}<span class="small soft">${esc([s.network, s.genres.slice(0, 2).join(', ')].filter(Boolean).join(', '))}</span></span>${have && have.id !== linkId ? `<button type="button" class="link small" data-a="show" data-id="${esc(have.id)}">In ${L.STATUSES[have.mine.status]}</button>` : btn('addResult', linkId ? 'Use this' : 'Add', '', `data-v="${i}" aria-label="${linkId ? 'Use' : 'Add'} ${esc(s.name)} ${s.year || ''}"`)}</li>`; }).join('')}</ul>`;
+    return [linkId ? 'Find on TVmaze' : 'Add a show', `${pick}<div class="f"><label for="find">Show name</label><input type="search" id="find" data-focus data-i="find" value="${esc(this.q)}" autocomplete="off" enterkeyhint="search"></div>${linkId ? '' : `<div class="f"><label for="aFrom">Recommended by (optional)</label><input type="text" id="aFrom" list="people" data-i="from" value="${esc(this.from)}" autocomplete="off">${peopleList()}</div>`}${res}
+      ${linkId ? '' : `<p style="margin-top:16px" class="hstack"><button type="button" class="link" data-a="byHand">${this.q.trim() ? `Add “${esc(this.q.trim())}” by hand` : 'Add a show by hand'}</button></p>`}`,
+      linkId ? '' : btn('pasteMode', 'Paste a list', 'left') + DONE];
+  } });
+  if (linkId) doSearch(sheet);
+}
+const segStatus = cur => `<div class="seg">${['watching', 'todo', 'watched'].map(k => `<button type="button" class="chip ${cur === k ? 'inc' : ''}" data-a="addTo" data-v="${k}" aria-pressed="${cur === k}">${L.STATUSES[k]}</button>`).join('')}</div>`;
+let findTimer;
+async function doSearch(s) {
+  const text = s.q.trim(), mine = s.token = {};
+  if (!text) { s.results = null; s.busy = false; s.err = ''; renderSheet(); return; }
+  s.busy = true; s.err = ''; renderSheet();
+  try { const r = await TV.searchShows(text); if (s.token !== mine) return; s.results = r; }
+  catch { if (s.token !== mine) return; s.results = null; s.err = navigator.onLine ? 'TVmaze didn’t answer. Try again, or add the show by hand.' : 'You’re offline. You can still add the show by hand.'; }
+  s.busy = false;
+  if (sheet === s) renderSheet();
+}
+function pasteView(s) {
+  const opts = `<div class="f"><span class="lab">Add to</span>${segStatus(s.status)}</div>
+    <div class="f"><span class="lab">Priority for all of them</span><div class="seg">${[3, 2, 1, 0].map(p => `<button type="button" class="chip ${s.priority === p ? 'inc' : ''}" data-a="pPrio" data-v="${p}" aria-pressed="${s.priority === p}">${L.PRIORITIES[p]}</button>`).join('')}</div></div>
+    <div class="f"><span class="lab">Tags for all of them</span><div class="chips">${tags.map(t => `<button type="button" class="chip ${s.tags.includes(t.id) ? 'inc' : ''}" data-a="pTag" data-v="${t.id}" aria-pressed="${s.tags.includes(t.id)}">${esc(t.name)}</button>`).join('')}</div><form class="hstack" data-f="pNewTag"><input type="text" id="pNewTag" name="name" maxlength="40" placeholder="New tag" aria-label="New tag" autocomplete="off" data-reset="1"><button class="btn">Add tag</button></form></div>`;
+  if (!s.rows) return ['Paste a list', `<div class="f"><label for="paste">One show per line. Bullets, numbers, years and descriptions are fine.</label><textarea id="paste" rows="12" data-focus data-i="paste" placeholder="1. Halt and Catch Fire (2014) – the early days of PCs">${esc(s.text)}</textarea></div>${s.err ? `<p class="bad">${esc(s.err)}</p>` : ''}`, btn('searchMode', 'Search instead', 'left') + btn('lookup', 'Look them up', 'main')];
+  const n = s.rows.filter(r => r.on).length, upd = s.rows.filter(r => r.have && rowFrom(s, r).trim()).length, left = s.rows.filter(r => r.state === 'wait').length;
+  return ['Check the matches', `<p class="soft" style="margin-bottom:12px">${left ? `Looking up ${s.rows.length - left + 1} of ${s.rows.length}…` : 'Change any that matched the wrong show.'}${s.skipped ? ` Skipped ${plural(s.skipped, 'line')} that didn’t look like a title.` : ''}</p>
+    <div class="f"><label for="pFrom">Who recommended these?</label><input type="text" id="pFrom" list="people" data-i="from" value="${esc(s.from)}" placeholder="Leave empty if nobody did" autocomplete="off">${peopleList()}<span class="small soft">Fills in every show below. Change any that came from someone else.</span></div>
+    <ul class="rows" style="margin-bottom:20px">${s.rows.map((r, i) => { const m = r.results?.[r.pick]; return `<li class="wrap"><input type="checkbox" data-c="pOn" data-v="${i}" ${r.on ? 'checked' : ''} ${r.have ? 'disabled' : ''} aria-label="Add ${esc(r.title)}">${poster({ show: m || { name: r.title } })}<span class="info">
+      <span class="hstack"><input type="text" id="pt${i}" data-c="pTitle" data-v="${i}" value="${esc(r.title)}" aria-label="Title to look up"></span>
+      ${r.state === 'wait' ? '<span class="small soft">Looking up…</span>' : r.state === 'fail' ? '<span class="small bad">Couldn’t reach TVmaze. It’ll be added by name only.</span>' : r.results.length ? `<select id="ps${i}" data-c="pPick" data-v="${i}" aria-label="Match for ${esc(r.title)}">${r.results.map((x, j) => `<option value="${j}" ${j === r.pick ? 'selected' : ''}>${esc(x.name)}${x.year ? ` (${x.year})` : ''}${x.network ? `, ${esc(x.network)}` : ''}</option>`).join('')}<option value="-1" ${r.pick < 0 ? 'selected' : ''}>None of these, add by name only</option></select>` : '<span class="small">Not on TVmaze. It’ll be added by name only.</span>'}
+      ${r.have ? `<span class="small">Already in ${L.STATUSES[r.have]}. Only the recommendation will be added.</span>` : ''}<span class="hstack small"><label for="pf${i}">From</label><input type="text" id="pf${i}" list="people" data-i="rowFrom" data-v="${i}" value="${esc(rowFrom(s, r))}" aria-label="Who recommended ${esc(r.title)}" autocomplete="off"></span>${r.note ? `<span class="small soft note">${esc(r.note)}</span>` : ''}</span></li>`; }).join('')}</ul>${opts}`,
+    btn('pBack', 'Back', 'left') + btn('pAdd', left ? 'Looking up…' : n || !upd ? `Add ${plural(n, 'show')}` : 'Save recommendations', 'main', left || !(n || upd) ? 'disabled' : '')];
+}
+const rowFrom = (s, r) => r.from ?? s.from; // a show follows the whole list until you edit it
+async function lookupRow(s, r) {
+  r.state = 'wait'; r.have = null; const mine = r.token = {};
+  if (sheet === s) renderSheet();
+  try {
+    const found = L.rankResults(await TV.searchShows(r.title), r.title, r.year).slice(0, 8);
+    if (r.token !== mine) return;
+    const two = !found.length && r.title.split(/\s+and\s+/i); // "Slow Horses and The Bear" at the end of a sentence
+    if (two?.length === 2 && s.rows) {
+      const extra = { ...r, title: two[1], on: true }; r.title = two[0];
+      s.rows.splice(s.rows.indexOf(r) + 1, 0, extra);
+      return lookupRow(s, r); // the extra row is reached next
+    }
+    r.results = found; r.pick = found.length ? 0 : -1; r.state = 'ok';
+  } catch { if (r.token !== mine) return; r.results = []; r.pick = -1; r.state = 'fail'; }
+  markHave(r);
+  if (sheet === s) renderSheet();
+}
+function markHave(r) { const m = r.results?.[r.pick], h = m ? findTm(m.tvmazeId) : [...items.values()].find(i => i.show.name.toLowerCase() === r.title.toLowerCase() && r.state !== 'wait'); r.have = h?.mine.status || null; r.on = !h; }
+
+/* by hand */
+function editSheet(id, name = '', status = 'watching', from = '') {
+  const it = items.get(id), s = it?.show || blankShow({ name });
+  openSheet({ kind: 'edit', id, status, from, poster: it?.mine.poster || null, view() {
+    return [it ? 'Edit show' : 'Add by hand', `<form id="ef" data-f="edit">
+      ${it ? '' : `<div class="f"><span class="lab">Add to</span>${segStatus(this.status)}</div>`}
+      <div class="f"><label for="en">Name</label><input type="text" id="en" name="name" required maxlength="200" value="${esc(s.name)}" ${it ? '' : 'data-focus'}></div>
+      <div class="two"><div class="f"><label for="ey">Year it started</label><input type="number" id="ey" name="year" min="1920" max="2100" value="${s.year || ''}"></div>
+      <div class="f"><label for="er">Episode length, minutes</label><input type="number" id="er" name="runtime" min="1" max="600" value="${s.runtime || ''}"></div>
+      <div class="f"><label for="et">Type of show</label><input type="text" id="et" name="type" list="types" value="${esc(s.type)}"><datalist id="types">${['Scripted', 'Animation', 'Documentary', 'Reality', 'Panel Show', 'Talk Show', 'Game Show'].map(x => `<option value="${x}">`).join('')}</datalist></div>
+      <div class="f"><label for="ew">Original channel</label><input type="text" id="ew" name="network" value="${esc(s.network)}"></div></div>
+      <div class="f"><label for="eg">Genres, separated by commas</label><input type="text" id="eg" name="genres" value="${esc(s.genres.join(', '))}"></div>
+      <label class="set-row"><input type="checkbox" id="ea" name="running" ${s.status !== 'Ended' ? 'checked' : ''}>More seasons are expected</label>
+      <div class="f" style="margin-top:14px"><span class="lab">Poster</span><div class="hstack">${this.poster ? `<img class="poster" src="${esc(this.poster)}" alt="">` : ''}${btn('posterPick', this.poster ? 'Change picture' : 'Choose a picture')}${this.poster ? btn('posterClear', 'Remove picture') : ''}</div></div></form>`,
+      btn('close', 'Cancel') + `<button class="btn main" form="ef">${it ? 'Save' : 'Add show'}</button>`];
+  } });
+}
+async function shrink(file) {
+  const bmp = await createImageBitmap(file), k = Math.min(1, 420 / bmp.width), c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.82);
+}
+
+/* filters and sorting */
+function filterSheet() {
+  const tab = set.tab, t = set.tabs[tab];
+  openSheet({ view() {
+    const pool = [...items.values()].filter(i => inTab(i, tab));
+    const groups = tabFilters(tab).map(k => {
+      const def = L.filterDef(k), g = t.f.groups[k];
+      const present = new Set([...pool.flatMap(def.values), ...(g ? [...g.inc, ...g.exc] : []), ...(k === 'tags' ? tags.map(x => x.id) : [])]);
+      const known = k === 'tags' ? [...tags.map(x => x.id), 'none'] : def.order || (def.names ? Object.keys(def.names) : [...present].filter(v => v !== 'none').sort().concat('none'));
+      const vals = [...known.filter(v => present.has(v)), ...[...present].filter(v => !known.includes(v) && (g?.inc.includes(v) || g?.exc.includes(v)))];
+      if (!vals.length) return '';
+      return `<div class="f"><div class="hstack" style="justify-content:space-between"><span class="lab" style="font-weight:650">${def.label}</span>${def.many && g?.inc.length > 1 ? `<button type="button" class="link small" data-a="mode" data-k="${k}">${g.mode === 'all' ? 'Has all of these' : 'Has any of these'}</button>` : ''}</div><div class="chips">${vals.map(v => chip(k, v, g)).join('')}</div></div>`;
+    }).join('');
+    const views = set.views.filter(v => v.tab === tab);
+    return [`Filter ${TABS[tab]}`, `<p class="soft small" style="margin-bottom:14px">Tap once to show only those. Tap again to hide them. A third tap clears it.</p>
+      <div class="f"><span class="lab">When you use more than one filter</span><div class="seg"><button type="button" class="chip ${t.f.match === 'all' ? 'inc' : ''}" data-a="match" data-v="all" aria-pressed="${t.f.match === 'all'}">Match all of them</button><button type="button" class="chip ${t.f.match === 'any' ? 'inc' : ''}" data-a="match" data-v="any" aria-pressed="${t.f.match === 'any'}">Match any of them</button></div></div>
+      ${groups}<p><button type="button" class="link" data-a="custom">Choose which filters appear here</button></p>
+      <div class="f" style="margin-top:20px"><span class="lab">Save these filters and sorting</span><form class="hstack" data-f="saveView"><input type="text" id="vn" name="name" required maxlength="40" placeholder="Name, like Best comedies" aria-label="Name for saved view" data-reset="1"><button class="btn">Save</button></form>
+      ${views.map(v => `<div class="set-row"><span style="flex:1">${esc(v.name)}</span><button type="button" class="link small" data-a="delView" data-id="${v.id}" aria-label="Delete ${esc(v.name)}">Delete</button></div>`).join('')}</div>`,
+      btn('clearF', 'Clear all', 'left') + btn('close', `Show ${plural(visible().length, 'show')}`, 'main')];
+  } });
+}
+function sortSheet() {
+  const t = set.tabs[set.tab];
+  openSheet({ view() {
+    const avail = L.SORTS.filter(s => set.sorts.includes(s.key)), rules = t.sort.filter(r => set.sorts.includes(r.key));
+    return ['Sort', `${rules.map((r, i) => { const d = L.sortDef(r.key); return `<div class="rule"><div class="f" style="margin:0"><label for="so${i}">${i ? 'Then by' : 'Sort by'}</label><select id="so${i}" data-c="sortKey" data-v="${r.key}">${avail.filter(s => s.key === r.key || !rules.some(x => x.key === s.key)).map(s => `<option value="${s.key}" ${s.key === r.key ? 'selected' : ''}>${s.label}</option>`).join('')}</select>
+      <button type="button" class="btn" data-a="sortDir" data-v="${r.key}">${d[r.dir]}</button></div><div class="mv" style="flex-direction:column">${i ? `<button type="button" class="icon" data-a="sortUp" data-v="${r.key}" aria-label="Move ${d.label} up">${icon('up')}</button>` : ''}<button type="button" class="icon" data-a="sortDel" data-v="${r.key}" aria-label="Remove ${d.label}">${icon('x')}</button></div></div>`; }).join('') || '<p class="soft">Sorted by title.</p>'}
+      ${rules.length < avail.length ? btn('sortAdd', `${icon('plus')}${rules.length ? 'Then sort by something else' : 'Add a sort'}`) : ''}
+      <p style="margin-top:18px"><button type="button" class="link" data-a="custom">Choose which sorts appear here</button></p>`, DONE];
+  } });
+}
+
+/* settings */
+function settingsSheet(jump) {
+  openSheet({ kind: 'settings', view() {
+    const all = [...items.values()], eps = all.reduce((n, i) => n + i.d.seenCount, 0), mins = all.reduce((n, i) => n + i.d.seenCount * (i.show.runtime || 0), 0);
+    const rated = all.filter(i => i.mine.rating), avg = rated.length ? (rated.reduce((n, i) => n + i.mine.rating, 0) / rated.length).toFixed(1) : null;
+    const ago = set.lastBackup ? L.daysBetween(L.isoDate(new Date(set.lastBackup)), today) : null;
+    return ['Settings', `<div class="box">
+      <h3>Backup</h3><p class="soft">${ago == null ? 'No backup made yet.' : `Last backup ${ago ? plural(ago, 'day') + ' ago' : 'today'}.`} Everything is stored only on this device, so keep a copy somewhere else.</p>
+      <div class="chips" style="margin-top:10px">${btn('backup', 'Back up', 'main')}${btn('restore', 'Restore')}${this.undo ? btn('undoRestore', 'Undo last restore') : ''}</div>
+      <h3>Air dates</h3><p class="soft">${set.lastCheck ? `Last checked ${when(L.isoDate(new Date(set.lastCheck)))}.` : 'Not checked yet.'} Dates are checked when you open the app.</p><div style="margin-top:10px">${btn('check', 'Update every show')}</div>
+      <label class="set-row" style="margin-top:8px"><input type="checkbox" data-c="upTodo" ${set.upcomingTodo ? 'checked' : ''}>Include To watch shows in Upcoming</label>
+      <h3 id="custom">Filters to show</h3>${L.FILTERS.map(f => `<label class="set-row"><input type="checkbox" data-c="useFilter" data-v="${f.key}" ${set.filters.includes(f.key) ? 'checked' : ''}>${f.label}</label>`).join('')}
+      <h3>Sorts to show</h3>${L.SORTS.map(f => `<label class="set-row"><input type="checkbox" data-c="useSort" data-v="${f.key}" ${set.sorts.includes(f.key) ? 'checked' : ''}>${f.label}</label>`).join('')}
+      <h3>Tags</h3>${tags.map(t => `<div class="set-row"><button type="button" class="icon" data-a="tagColour" data-v="${t.id}" aria-label="Change colour of ${esc(t.name)}"><i class="dot" style="width:20px;height:20px;background:${colour(t.colour)}"></i></button><input type="text" id="tn${t.id}" data-c="tagName" data-v="${t.id}" value="${esc(t.name)}" maxlength="40" aria-label="Tag name"><span class="small soft">${all.filter(i => i.mine.tags.includes(t.id)).length}</span><button type="button" class="link small" data-a="tagDel" data-v="${t.id}" aria-label="Delete tag ${esc(t.name)}">Delete</button></div>`).join('')}
+      <form class="hstack" data-f="setNewTag" style="margin-top:8px"><input type="text" id="setNewTag" name="name" maxlength="40" placeholder="New tag" aria-label="New tag" autocomplete="off" data-reset="1"><button class="btn">Add tag</button></form>
+      ${people().length ? `<h3>People who recommend shows</h3>${people().map((n, i) => `<div class="set-row"><input type="text" id="pp${i}" data-c="person" data-v="${esc(n)}" value="${esc(n)}" maxlength="60" aria-label="Name"><span class="small soft">${all.filter(x => x.mine.from?.includes(n)).length}</span><button type="button" class="link small" data-a="personDel" data-v="${esc(n)}" aria-label="Remove ${esc(n)}">Remove</button></div>`).join('')}` : ''}
+      <h3>So far</h3><p>${plural(all.filter(i => i.mine.status === 'watched').length, 'show')} finished, ${plural(eps, 'episode')} watched${mins ? `, about ${plural(Math.round(mins / 60), 'hour')}` : ''}${avg ? `. Your average rating is ${avg}` : ''}.</p>
+      ${installEvt ? `<h3>Install</h3>${btn('install', 'Install TV watchlist on this device')}` : ''}
+      <h3>Credits</h3><p>Show data and posters come from <a href="https://www.tvmaze.com" target="_blank" rel="noopener" style="color:inherit">TVmaze</a>, licensed under <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener" style="color:inherit">CC BY-SA 4.0</a>. Air dates are the original broadcast dates.</p></div>`, DONE];
+  } });
+  DB.getKV('beforeRestore').then(b => { if (b && sheet?.kind === 'settings') { sheet.undo = true; renderSheet(); } });
+  if (jump) $('#custom')?.scrollIntoView();
+}
+
+/* ---------- export, backup, restore ---------- */
+function download(name, text, type) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name;
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
+function exportSheet() {
+  const tab = set.tab;
+  openSheet({ kind: 'export', inc: { rating: true, tags: true, from: true, notes: false }, view() {
+    const n = visible(tab).length;
+    return [`Export ${TABS[tab]}`, `<p>${plural(n, 'show')}, exactly as filtered and sorted now.</p><div style="margin:14px 0">${[['rating', 'My ratings'], ['tags', 'My tags'], ['from', 'Who recommended it'], ['notes', 'My notes']].map(([k, l]) => `<label class="set-row"><input type="checkbox" data-c="expInc" data-v="${k}" ${this.inc[k] ? 'checked' : ''}>${l}</label>`).join('')}</div>
+      <div class="chips">${btn('expCopy', 'Copy as text', 'main')}${btn('expText', 'Text file')}${btn('expCsv', 'Spreadsheet (CSV)')}${tab === 'upcoming' ? btn('expIcs', 'Calendar file') : ''}</div>
+      ${tab === 'upcoming' ? '<p class="small soft" style="margin-top:14px">The calendar file includes every dated episode for these shows. Open it in your calendar app to get reminders.</p>' : '<p class="small soft" style="margin-top:14px">The text version can be pasted back into the app, on this or another device.</p>'}`, DONE];
+  } });
+}
+const tagNames = m => m.tags.map(id => tags.find(t => t.id === id)?.name).filter(Boolean);
+function exportText(inc) {
+  const extras = it => [inc.rating && it.mine.rating && `${it.mine.rating}/5`, inc.tags && tagNames(it.mine).join(', '), inc.from && it.mine.from?.length && `from ${it.mine.from.join(', ')}`, inc.notes && it.mine.notes.replace(/\s*\n\s*/g, ' ')].filter(Boolean);
+  const name = it => it.show.name + (it.show.year ? ` (${it.show.year})` : '');
+  const line = (it, more = []) => { const x = [...more, ...extras(it)]; return name(it) + (x.length ? ` – ${x.join('; ')}` : ''); };
+  if (set.tab === 'upcoming') return Object.entries(upcomingRows(visible())).filter(([, r]) => r.length).map(([h, rows]) => `${h}:\n${rows.map(r => line(r.it, [r.date ? `${fmt(r.date)}, ${whatsOn(r)}` : `Season ${r.season}`])).join('\n')}`).join('\n\n');
+  if (set.tab === 'new') return visible().map(it => line(it, [`${plural(it.d.unwatched.length, 'episode')} from ${L.epCode(it.d.unwatched[0])}`])).join('\n');
+  return visible().map(it => line(it)).join('\n');
+}
+function exportCSV(inc) {
+  const up = set.tab === 'upcoming';
+  const base = ['Title', 'Year', 'List', 'Genres', 'Type', 'Channel', 'Where I watch it', 'Priority', 'Episodes watched', 'Episodes out', 'Last watched', 'Newest episode', 'Next air date'];
+  const extra = [inc.rating && 'My rating', inc.tags && 'Tags', inc.from && 'Recommended by', inc.notes && 'Notes'].filter(Boolean);
+  const row = ({ show: s, mine: m, d }) => [s.name, s.year, L.STATUSES[m.status], s.genres.join('; '), s.type, s.network, m.service, m.priority ? L.PRIORITIES[m.priority] : '', d.seenCount, d.out.length, d.lastWatched ? L.isoDate(new Date(d.lastWatched)) : '', d.newest, d.nextAir,
+    ...(inc.rating ? [m.rating || ''] : []), ...(inc.tags ? [tagNames(m).join('; ')] : []), ...(inc.from ? [(m.from || []).join('; ')] : []), ...(inc.notes ? [m.notes] : [])];
+  const rows = up ? visible().flatMap(it => [...it.d.upcoming.dated.map(x => [x.date, whatsOn(x), ...row(it)]), ...it.d.upcoming.undated.map(n => ['', `Season ${n}`, ...row(it)])]).sort((a, b) => (a[0] || '9').localeCompare(b[0] || '9')) : visible().map(row);
+  return L.toCSV([[...(up ? ['Date', 'What'] : []), ...base, ...extra], ...rows]);
+}
+const snapshot = () => ({ app: 'tv-watchlist', version: 1, made: new Date().toISOString(), shows: [...items.values()].map(({ id, show, mine }) => ({ id, show, mine })), tags, settings: set });
+const str = (v, n = 5000) => typeof v === 'string' ? v.slice(0, n) : '';
+const num = v => Number.isFinite(v) ? v : null;
+const okPoster = p => typeof p === 'string' && /^(https:\/\/static\.tvmaze\.com\/|data:image\/(jpeg|png|webp|gif);base64,)/.test(p) ? p : null;
+const okDate = v => L.isDate(v) ? v : null;
+function readBackup(raw) { // rebuild every field, so a damaged or edited file can't break the app
+  const b = JSON.parse(raw);
+  if (!['tv-watchlist', 'telly'].includes(b?.app) || !Array.isArray(b.shows)) throw new Error('not a backup');
+  const tg = (Array.isArray(b.tags) ? b.tags : []).filter(t => t && /^[\w-]+$/.test(t.id)).map(t => ({ id: t.id, name: str(t.name, 40), colour: t.colour | 0 }));
+  const shows = b.shows.filter(x => x?.show?.name && x.mine).map(({ id, show: s, mine: m }) => ({
+    id: str(String(id), 60), show: blankShow({
+      tvmazeId: num(s.tvmazeId), name: str(s.name, 300), year: num(s.year), endYear: num(s.endYear), poster: okPoster(s.poster), network: str(s.network, 200), status: str(s.status, 40), type: str(s.type, 60),
+      genres: (Array.isArray(s.genres) ? s.genres : []).map(g => str(g, 60)).filter(Boolean), language: str(s.language, 60), runtime: num(s.runtime), score: num(s.score), summary: str(s.summary, 20000),
+      url: /^https:\/\/(www\.)?tvmaze\.com\//.test(s.url) ? s.url : null, updated: num(s.updated) || 0, fetchedAt: num(s.fetchedAt) || 0,
+      episodes: (Array.isArray(s.episodes) ? s.episodes : []).filter(e => e && /^[\w.-]+$/.test(String(e.id))).map(e => ({ id: e.id, s: num(e.s) || 1, e: num(e.e), name: str(e.name, 400), date: okDate(e.date), ...(e.out ? { out: true } : {}) })),
+      seasons: (Array.isArray(s.seasons) ? s.seasons : []).filter(x => num(x?.n) != null).map(x => ({ n: x.n, premiere: okDate(x.premiere), count: num(x.count) }))
+    }), mine: L.newMine({
+      status: L.STATUSES[m.status] ? m.status : 'watching', rating: Math.min(5, Math.max(0, num(m.rating) || 0)), tags: (Array.isArray(m.tags) ? m.tags : []).filter(t => tg.some(x => x.id === t)), from: L.parsePeople((Array.isArray(m.from) ? m.from : []).map(n => str(n, 60)).join(',')), notes: str(m.notes, 20000),
+      priority: L.PRIORITIES[m.priority] ? Number(m.priority) : 0, service: str(m.service, 100), watched: Object.fromEntries(Object.entries(m.watched || {}).filter(([, t]) => num(t) != null)),
+      lastSet: okDate(m.lastSet), ownDate: okDate(m.ownDate), addedAt: num(m.addedAt) || Date.now(), ...(okPoster(m.poster) ? { poster: m.poster } : {}), ...(num(m.markAll) != null ? { markAll: m.markAll } : {})
+    })
+  }));
+  return { shows, tags: tg, settings: b.settings, made: str(b.made, 40) };
+}
+function mergeSettings(s) { // keep only settings this version understands
+  const d = defaults(); if (!s || typeof s !== 'object') return d;
+  // 'from' arrived in version 2, so switch it on for settings saved before that
+  const keys = (list, defs, dflt) => Array.isArray(list) ? defs.map(f => f.key).filter(k => list.includes(k) || (k === 'from' && !(s.v >= 2))) : dflt;
+  const strs = a => Array.isArray(a) ? a.filter(v => typeof v === 'string') : [];
+  const filt = f => ({ match: f?.match === 'any' ? 'any' : 'all', groups: Object.fromEntries(Object.entries(f?.groups || {}).filter(([k]) => L.filterDef(k)).map(([k, g]) => [k, { inc: strs(g?.inc), exc: strs(g?.exc), mode: g?.mode === 'all' ? 'all' : 'any' }])) });
+  const sort = (r, dflt) => Array.isArray(r) ? r.filter(x => L.sortDef(x?.key)).map(x => ({ key: x.key, dir: x.dir === 'asc' ? 'asc' : 'desc' })) : dflt;
+  return { v: 2, tab: TABS[s.tab] ? s.tab : d.tab, layout: s.layout === 'grid' ? 'grid' : 'rows', upcomingTodo: !!s.upcomingTodo, lastCheck: num(s.lastCheck) || 0, lastBackup: num(s.lastBackup) || 0,
+    filters: keys(s.filters, L.FILTERS, d.filters), sorts: keys(s.sorts, L.SORTS, d.sorts),
+    tabs: Object.fromEntries(Object.keys(TABS).map(k => [k, { f: filt(s.tabs?.[k]?.f), sort: sort(s.tabs?.[k]?.sort, d.tabs[k].sort) }])),
+    views: (Array.isArray(s.views) ? s.views : []).filter(v => TABS[v?.tab] && /^[\w-]+$/.test(v.id)).map(v => ({ id: v.id, tab: v.tab, name: str(v.name, 40), f: filt(v.f), sort: sort(v.sort, []) })) };
+}
+function restoreSheet(b) {
+  const added = b.shows.filter(x => !(x.show.tvmazeId ? findTm(x.show.tvmazeId) : items.has(x.id)));
+  openSheet({ kind: 'restore', b, added, view: () => ['Restore backup', `<p>This backup has <strong>${plural(b.shows.length, 'show')}</strong> and ${plural(b.tags.length, 'tag')}${L.isDate(b.made.slice(0, 10)) ? `, made ${fmt(b.made.slice(0, 10), { year: 'numeric' })}` : ''}. You have ${plural(items.size, 'show')} here now.</p>
+    <div class="f" style="margin-top:20px"><span class="lab">Replace everything</span><p class="soft">This device ends up exactly as the backup was. You can undo it from Settings.</p>${btn('doReplace', 'Replace everything', 'warn')}</div>
+    <div class="f"><span class="lab">Only add what’s missing</span><p class="soft">Adds ${plural(added.length, 'show')}. Shows you already have stay as they are.</p>${btn('doMerge', 'Add missing shows', '', added.length ? '' : 'disabled')}</div>`, btn('close', 'Cancel')] });
+}
+async function loadAll(b) { // write first, then swap what's on screen
+  const s = mergeSettings(b.settings);
+  await DB.replaceAll(b.shows, { tags: b.tags, settings: s, beforeRestore: snapshot() });
+  tags = b.tags; set = s; items = new Map(b.shows.map(x => { rederive(x); return [x.id, x]; }));
+}
+
+/* ---------- tags ---------- */
+function makeTag(name) {
+  name = name.trim(); if (!name) return null;
+  const have = tags.find(t => t.name.toLowerCase() === name.toLowerCase()); if (have) return have;
+  const t = { id: uid(), name, colour: tags.length % 6 }; tags.push(t); saveTags(); return t;
+}
+
+const people = () => { const m = new Map(); for (const i of items.values()) for (const n of i.mine.from || []) m.has(n.toLowerCase()) || m.set(n.toLowerCase(), n); return [...m.values()].sort((a, b) => a.localeCompare(b)); };
+const names = text => L.parsePeople(text, people());
+const peopleList = () => `<datalist id="people">${people().map(n => `<option value="${esc(n)}">`).join('')}</datalist>`;
+function renamePerson(old, next) { // next = null removes them; a name already in use merges the two
+  const swap = list => [...new Set(list.flatMap(n => n === old ? (next ? [next] : []) : [n]))];
+  for (const i of items.values()) if (i.mine.from?.includes(old)) { i.mine.from = swap(i.mine.from); save(i); }
+  for (const x of [...Object.values(set.tabs), ...set.views]) { const g = x.f.groups.from; if (g) { g.inc = swap(g.inc); g.exc = swap(g.exc); } }
+  redraw();
+}
+
+/* ---------- toast ---------- */
+let toastTimer, toastUndo;
+function toast(msg, undo) {
+  const t = $('#toast'); toastUndo = undo;
+  t.innerHTML = `<span style="padding:8px 10px 8px 0">${esc(msg)}</span>${undo ? '<button type="button" data-a="undo">Undo</button>' : ''}`;
+  t.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), undo ? 6000 : 3500);
+}
+
+/* ---------- actions ---------- */
+const cur = () => items.get(sheet.id);
+const epsOf = (it, id) => it.show.episodes.filter(e => String(e.id) === id);
+const tabSet = () => set.tabs[set.tab];
+const redraw = () => { saveSet(); renderTools(); renderList(); renderSheet(); };
+const A = {
+  tab(e) { set.tab = e.v; saveSet(); render(); scrollTo(0, 0); },
+  add: () => addSheet(), paste: () => addSheet('paste'), settings: () => settingsSheet(), custom: () => settingsSheet(true), filters: filterSheet, sorts: sortSheet, export: exportSheet, close: closeSheet,
+  show: e => showSheet(e.id),
+  layout() { set.layout = set.layout === 'rows' ? 'grid' : 'rows'; saveSet(); renderList(); },
+  undo() { const u = toastUndo; $('#toast').classList.remove('on'); toastUndo = null; u?.(); },
+  tick(e) { const it = items.get(e.id); tick(it, epsOf(it, e.e), true); },
+  tickAll(e) { const it = items.get(e.id); tick(it, it.d.unwatched, true); expanded.delete(e.id); },
+  expand(e) { expanded.has(e.id) ? expanded.delete(e.id) : expanded.add(e.id); renderList(); },
+  pri(e) { const it = items.get(e.id), sel = `[data-a=pri][data-id="${CSS.escape(e.id)}"]`; act(it, m => { m.priority = ((m.priority || 0) + 3) % 4; }, `${it.show.name}: ${L.PRIORITIES[((it.mine.priority || 0) + 3) % 4]}`); $(sel)?.focus({ preventScroll: true }); },
+  pick() { const l = visible(), w = l.map(i => 1 + (i.mine.priority || 0)); let r = Math.random() * w.reduce((a, b) => a + b, 0); showSheet(l[Math.max(0, w.findIndex(x => (r -= x) < 0))].id); },
+  chip(e) {
+    const f = tabSet().f, g = f.groups[e.k] ??= { inc: [], exc: [], mode: 'any' };
+    if (g.inc.includes(e.v)) { g.inc = g.inc.filter(v => v !== e.v); g.exc.push(e.v); } else if (g.exc.includes(e.v)) g.exc = g.exc.filter(v => v !== e.v); else g.inc.push(e.v);
+    redraw();
+  },
+  unfilter(e) { const g = tabSet().f.groups[e.k]; g.inc = g.inc.filter(v => v !== e.v); g.exc = g.exc.filter(v => v !== e.v); redraw(); },
+  mode(e) { const g = tabSet().f.groups[e.k]; g.mode = g.mode === 'all' ? 'any' : 'all'; redraw(); },
+  match(e) { tabSet().f.match = e.v; redraw(); },
+  clear() { tabSet().f = L.newFilter(); q[set.tab] = ''; redraw(); }, clearF() { tabSet().f = L.newFilter(); redraw(); },
+  useView(e) { const v = set.views.find(x => x.id === e.id); tabSet().f = structuredClone(v.f); tabSet().sort = structuredClone(v.sort); redraw(); toast(`Showing ${v.name}`); },
+  delView(e) { set.views = set.views.filter(v => v.id !== e.id); redraw(); },
+  sortDir(e) { const r = tabSet().sort.find(x => x.key === e.v); r.dir = r.dir === 'asc' ? 'desc' : 'asc'; redraw(); },
+  sortUp(e) { const s = tabSet().sort, i = s.findIndex(x => x.key === e.v); if (i > 0) [s[i - 1], s[i]] = [s[i], s[i - 1]]; redraw(); },
+  sortDel(e) { tabSet().sort = tabSet().sort.filter(x => x.key !== e.v); redraw(); },
+  sortAdd() { const s = tabSet().sort, d = L.SORTS.find(x => set.sorts.includes(x.key) && !s.some(r => r.key === x.key)); s.push({ key: d.key, dir: d.first || 'desc' }); redraw(); },
+  // show sheet
+  status: e => setStatus(cur(), e.v),
+  rate: e => act(cur(), m => { m.rating = Number(e.v); }),
+  prio: e => act(cur(), m => { m.priority = Number(e.v); }),
+  tag: e => act(cur(), m => { m.tags = m.tags.includes(e.v) ? m.tags.filter(t => t !== e.v) : [...m.tags, e.v]; }),
+  season(e) { const n = Number(e.v); sheet.open.has(n) ? sheet.open.delete(n) : sheet.open.add(n); renderSheet(); },
+  upTo(e) { const it = cur(), i = it.show.episodes.findIndex(x => String(x.id) === e.e), upto = new Set(it.show.episodes.slice(0, i + 1)); tick(it, it.d.unwatched.filter(x => upto.has(x)), true); },
+  delSeason(e) { const it = cur(), n = Number(e.v), before = structuredClone(it.show); it.show.episodes = it.show.episodes.filter(x => x.s !== n); it.show.seasons = it.show.seasons.filter(x => x.n !== n); save(it); render(); renderSheet(); toast(`Season ${n} removed`, () => { it.show = before; save(it); render(); renderSheet(); }); },
+  remove() { const it = cur(); items.delete(it.id); DB.delShow(it.id).catch(failed); closeSheet(); toast(`${it.show.name} removed`, () => { save(it); render(); }); },
+  async refresh() { const it = cur(); toast('Updating…'); try { await refresh(it, true); toast('Up to date'); } catch { toast('TVmaze didn’t answer. Try again shortly.'); } },
+  edit: () => editSheet(sheet.id), link: () => addSheet('search', sheet.id),
+  // adding
+  addTo(e) { sheet.status = e.v; renderSheet(); },
+  pasteMode() { sheet.mode = 'paste'; sheet.status = 'todo'; renderSheet(); $('#paste')?.focus(); }, searchMode() { sheet.mode = 'search'; sheet.err = ''; renderSheet(); $('#find')?.focus(); },
+  byHand: () => editSheet(null, sheet.q.trim(), sheet.status, sheet.from),
+  addResult(e) {
+    const s = sheet, show = s.results[e.v];
+    if (s.linkId) {
+      const it = items.get(s.linkId); toast('Loading episodes…');
+      TV.loadShow(show.tvmazeId, true).then(async f => { await applyShow(it, f); showSheet(it.id); toast(`Matched to ${f.name}`); }).catch(() => toast('TVmaze didn’t answer. Try again shortly.'));
+      return;
+    }
+    const it = addShow(show, { status: s.status, from: names(s.from) });
+    fetchNew([it]); render();
+    if (s.status === 'todo') { renderSheet(); toast(`${show.name} added to To watch`); } else { showSheet(it.id); toast(`${show.name} added`); }
+  },
+  async lookup() {
+    const s = sheet, r = L.parseList(s.text);
+    if (!r.rows.length) { s.err = 'No show names found. Put one on each line.'; renderSheet(); return; }
+    s.err = ''; s.skipped = r.skipped; s.rows = r.rows.map(x => ({ ...x, state: 'wait', on: true, results: null, pick: -1 }));
+    const rows = s.rows; renderSheet();
+    for (const x of rows) { if (sheet !== s || s.rows !== rows) return; await lookupRow(s, x); }
+  },
+  pBack() { sheet.rows = null; renderSheet(); }, pPrio(e) { sheet.priority = Number(e.v); renderSheet(); },
+  pTag(e) { sheet.tags = sheet.tags.includes(e.v) ? sheet.tags.filter(t => t !== e.v) : [...sheet.tags, e.v]; renderSheet(); },
+  pAdd() {
+    const s = sheet, base = Date.now(), rows = s.rows.filter(r => r.on);
+    let noted = 0;
+    for (const r of s.rows) { // already have it: just note who recommended it
+      if (!r.have) continue;
+      const m = r.results?.[r.pick], it = m ? findTm(m.tvmazeId) : [...items.values()].find(i => i.show.name.toLowerCase() === r.title.toLowerCase());
+      const who = names(rowFrom(s, r)).filter(n => !it?.mine.from?.includes(n));
+      if (it && who.length) { it.mine.from = [...(it.mine.from || []), ...who]; save(it); noted++; }
+    }
+    // First in your list counts as newest, so "Date added" keeps the pasted order.
+    const added = rows.map((r, i) => addShow(r.results?.[r.pick] || blankShow({ name: r.title, year: r.year }), { status: s.status, priority: s.priority, tags: [...s.tags], notes: r.note || '', from: names(rowFrom(s, r)), addedAt: base + rows.length - i }));
+    if (added.length) { set.tab = s.status === 'todo' ? 'todo' : 'all'; saveSet(); } closeSheet(); fetchNew(added);
+    toast([added.length && `${plural(added.length, 'show')} added`, noted && `recommendation noted on ${plural(noted, 'show')} you already had`].filter(Boolean).join(', ') || 'Nothing to add');
+  },
+  personDel(e) { const had = [...items.values()].filter(i => i.mine.from?.includes(e.v)).map(i => [i, [...i.mine.from]]); renamePerson(e.v, null); toast(`${e.v} removed`, () => { for (const [i, f] of had) { i.mine.from = f; save(i); } redraw(); }); },
+  posterPick() { pickFile('image/*', async f => { const s = sheet; try { s.poster = await shrink(f); renderKeepForm(); } catch { toast('That picture couldn’t be read. Try a JPG or PNG.'); } }); },
+  posterClear() { sheet.poster = null; renderKeepForm(); },
+  // settings
+  check: () => { closeSheet(); checkAll(true); },
+  tagColour(e) { const t = tags.find(x => x.id === e.v); t.colour = (t.colour + 1) % 6; saveTags(); renderSheet(); },
+  tagDel(e) {
+    const t = tags.find(x => x.id === e.v), had = [...items.values()].filter(i => i.mine.tags.includes(e.v)), oldTabs = structuredClone(set.tabs), oldViews = structuredClone(set.views), at = tags.indexOf(t);
+    tags = tags.filter(x => x !== t); saveTags(); for (const i of had) { i.mine.tags = i.mine.tags.filter(x => x !== t.id); save(i); }
+    for (const x of [...Object.values(set.tabs), ...set.views]) { const g = x.f.groups.tags; if (g) { g.inc = g.inc.filter(v => v !== t.id); g.exc = g.exc.filter(v => v !== t.id); } }
+    redraw(); toast(`${t.name} deleted`, () => { tags.splice(at, 0, t); saveTags(); for (const i of had) { i.mine.tags.push(t.id); save(i); } set.tabs = oldTabs; set.views = oldViews; redraw(); });
+  },
+  backup() { set.lastBackup = Date.now(); saveSet(); download(`tv-watchlist-backup-${today}.json`, JSON.stringify(snapshot()), 'application/json'); renderSheet(); },
+  restore() { pickFile('.json,application/json', async f => { try { restoreSheet(readBackup(await f.text())); } catch (e) { console.warn(e); toast('That file isn’t a TV watchlist backup.'); } }); },
+  async doReplace() { try { await loadAll(sheet.b); closeSheet(); toast('Backup restored'); checkAll(); } catch (e) { failed(e); } },
+  async doMerge() {
+    const { b, added } = sheet, map = new Map(b.tags.map(t => [t.id, makeTag(t.name)?.id]));
+    for (const x of added) { x.mine.tags = x.mine.tags.map(t => map.get(t)).filter(Boolean); if (items.has(x.id)) x.id += uid(); await save(x); }
+    closeSheet(); toast(`${plural(added.length, 'show')} added`); checkAll();
+  },
+  async undoRestore() { try { const b = await DB.getKV('beforeRestore'); await loadAll(readBackup(JSON.stringify(b))); closeSheet(); toast('Restore undone'); } catch (e) { failed(e); } },
+  async install() { installEvt?.prompt(); installEvt = null; renderSheet(); },
+  // export
+  async expCopy() { try { await navigator.clipboard.writeText(exportText(sheet.inc)); toast('Copied'); } catch { toast('Copying is blocked here. Use the text file instead.'); } },
+  expText: () => download(`tv-watchlist-${set.tab}-${today}.txt`, exportText(sheet.inc), 'text/plain'),
+  expCsv: () => download(`tv-watchlist-${set.tab}-${today}.csv`, exportCSV(sheet.inc), 'text/csv'),
+  expIcs() { const ev = visible().flatMap(it => it.d.upcoming.dated.map(x => ({ uid: `${it.id}-${x.own ? 'own' : x.eps[0]?.id ?? 's' + x.season}`, date: x.date, title: `${it.show.name}: ${x.own ? 'new season' : whatsOn(x)}` }))); if (ev.length) download(`tv-watchlist-upcoming-${today}.ics`, L.toICS(ev), 'text/calendar'); else toast('None of these have dates yet.'); }
+};
+const C = { // changes to fields
+  ep(e, el) { const it = items.get(e.id); tick(it, epsOf(it, e.e), el.checked); },
+  season(e, el) { const it = cur(), n = Number(e.v); tick(it, it.d.out.filter(x => x.s === n && (x.id in it.mine.watched) !== el.checked), el.checked); },
+  notes(e, el) { const it = cur(); if (it && it.mine.notes !== el.value) { it.mine.notes = el.value; save(it); } },
+  from(e, el) { const it = cur(); if (it) { it.mine.from = names(el.value); el.value = it.mine.from.join(', '); save(it); } },
+  person(e, el) { const [n] = L.parsePeople(el.value, people().filter(x => x !== e.v)); if (!n) { el.value = e.v; toast('A person needs a name. Use Remove to take them off.'); } else if (n !== e.v) renamePerson(e.v, n); },
+  service(e, el) { const it = cur(); if (it) { it.mine.service = el.value.trim(); save(it); } },
+  ownDate(e, el) { const it = cur(); if (it) { it.mine.ownDate = L.isDate(el.value) ? el.value : null; save(it); renderSheet(); } },
+  lastSet(e, el) { // ticks later than the date you give keep their tick but lose their date
+    const it = cur(); if (!it) return; const v = L.isDate(el.value) ? el.value : null; if (v && v > today) return;
+    const end = v ? L.parseISO(L.addDays(v, 1)).getTime() : 0;
+    it.mine.lastSet = v; for (const k in it.mine.watched) if (it.mine.watched[k] >= end) it.mine.watched[k] = 0; save(it);
+  },
+  sortKey(e, el) { const r = tabSet().sort.find(x => x.key === e.v); r.key = el.value; r.dir = L.sortDef(el.value).first || 'desc'; redraw(); },
+  useFilter(e, el) { set.filters = L.FILTERS.map(f => f.key).filter(k => k === e.v ? el.checked : set.filters.includes(k)); saveSet(); },
+  useSort(e, el) { set.sorts = L.SORTS.map(f => f.key).filter(k => k === e.v ? el.checked : set.sorts.includes(k)); saveSet(); },
+  upTodo(e, el) { set.upcomingTodo = el.checked; saveSet(); },
+  tagName(e, el) { const t = tags.find(x => x.id === e.v), v = el.value.trim(); if (!t) return; if (!v || tags.some(x => x !== t && x.name.toLowerCase() === v.toLowerCase())) { el.value = t.name; toast(v ? 'You already have a tag with that name.' : 'A tag needs a name.'); return; } t.name = v; saveTags(); },
+  expInc(e, el) { sheet.inc[e.v] = el.checked; },
+  pOn(e, el) { sheet.rows[e.v].on = el.checked; renderSheet(); }, pPick(e, el) { const r = sheet.rows[e.v]; r.pick = Number(el.value); markHave(r); renderSheet(); },
+  pTitle(e, el) { const r = sheet.rows[e.v], v = el.value.trim(); if (v && v !== r.title) { r.title = v; r.year = null; lookupRow(sheet, r); } }
+};
+const F = { // forms
+  newTag(d) { const t = makeTag(d.name); if (t) act(cur(), m => { if (!m.tags.includes(t.id)) m.tags = [...m.tags, t.id]; }); },
+  pNewTag(d) { const t = makeTag(d.name); if (t && !sheet.tags.includes(t.id)) sheet.tags.push(t.id); renderSheet(); },
+  setNewTag(d) { makeTag(d.name); renderSheet(); },
+  saveView(d) { const name = d.name.trim(); if (!name) return; set.views = set.views.filter(v => !(v.tab === set.tab && v.name.toLowerCase() === name.toLowerCase())); set.views.push({ id: uid(), tab: set.tab, name, f: structuredClone(tabSet().f), sort: structuredClone(tabSet().sort) }); redraw(); toast(`Saved ${name}`); },
+  addSeason(d) {
+    const it = cur(), n = Number(d.n), count = Math.min(200, Number(d.count)), gap = Number(d.gap), s = it.show;
+    if (s.seasons.some(x => x.n === n)) { toast(`Season ${n} is already there.`); return; }
+    const start = L.isDate(d.date) ? d.date : null;
+    for (let i = 0; i < count; i++) s.episodes.push({ id: `${it.id}-${n}-${i + 1}`, s: n, e: i + 1, name: '', date: start ? L.addDays(start, i * gap) : null, ...(start ? {} : { out: true }) });
+    s.episodes.sort((a, b) => a.s - b.s || a.e - b.e); s.seasons.push({ n, premiere: start, count }); s.seasons.sort((a, b) => a.n - b.n);
+    if (it.mine.status === 'watched') { rederive(it); tickAll(it, it.d.unwatched.filter(e => e.s === n), 0); }
+    save(it); sheet.open.add(n); render(); renderSheet();
+  },
+  edit(d) {
+    const s = sheet, name = d.name.trim(); if (!name) return;
+    const data = { name, year: Number(d.year) || null, runtime: Number(d.runtime) || null, type: d.type.trim(), network: d.network.trim(), genres: d.genres.split(',').map(x => x.trim()).filter(Boolean), status: d.running ? 'Running' : 'Ended' };
+    let it = items.get(s.id);
+    if (it) Object.assign(it.show, data); else it = addShow(blankShow(data), { status: s.status, from: names(s.from) });
+    if (s.poster) it.mine.poster = s.poster; else delete it.mine.poster;
+    save(it); render(); showSheet(it.id);
+  }
+};
+function renderKeepForm() { // redraw the edit form without losing what's typed
+  const v = [...document.querySelectorAll('#ef input')].map(i => [i.id, i.type === 'checkbox' ? i.checked : i.value]);
+  renderSheet(); for (const [id, x] of v) { const i = document.getElementById(id); if (i) typeof x === 'boolean' ? i.checked = x : i.value = x; }
+}
+function pasteButton() { const b = $('#sheet [data-a=pAdd]'); if (b) b.outerHTML = pasteView(sheet)[2].match(/<button[^>]*data-a="pAdd".*$/s)[0]; }
+let onFile;
+function pickFile(accept, fn) { const f = $('#file'); f.accept = accept; f.value = ''; onFile = fn; f.click(); }
+$('#file').addEventListener('change', e => { const f = e.target.files[0]; if (f) onFile?.(f); });
+
+document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b && !b.disabled) A[b.dataset.a](b.dataset, b); });
+document.addEventListener('change', e => { const c = e.target.dataset?.c; if (c) C[c](e.target.dataset, e.target); });
+document.addEventListener('submit', e => { const f = e.target.dataset.f; if (!f) return; e.preventDefault(); const d = Object.fromEntries(new FormData(e.target)); if (f !== 'edit') e.target.querySelectorAll('input[type=text]').forEach(i => { i.value = ''; }); F[f](d); });
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (t.id === 'q') { q[set.tab] = t.value; renderList(); }
+  else if (t.dataset.i === 'from') { // update rows in place: redrawing here would swallow a click on Add
+    sheet.from = t.value;
+    sheet.rows?.forEach((r, i) => { if (r.from == null) { const f = document.getElementById(`pf${i}`); if (f) f.value = t.value; } }); pasteButton();
+  } else if (t.dataset.i === 'rowFrom') { sheet.rows[t.dataset.v].from = t.value; pasteButton(); }
+  else if (t.dataset.i === 'paste') sheet.text = t.value;
+  else if (t.dataset.i === 'find') { const s = sheet; s.q = t.value; clearTimeout(findTimer); findTimer = setTimeout(() => { if (sheet === s) doSearch(s); }, 350); }
+});
+document.addEventListener('error', e => { // a poster that won't load becomes a plain tile
+  if (e.target.matches?.('img.poster')) { const s = document.createElement('span'); s.className = 'poster'; e.target.replaceWith(s); }
+}, true);
+
+/* ---------- start ---------- */
+function newDay() { const t = L.isoDate(new Date()); if (t === today) return; today = t; items.forEach(rederive); render(); }
+addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { newDay(); checkAll(); } });
+addEventListener('online', () => checkAll());
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; });
+
+try {
+  await DB.open();
+  const [shows, s, t] = await Promise.all([DB.allShows(), DB.getKV('settings'), DB.getKV('tags')]);
+  set = mergeSettings(s); tags = t || [];
+  for (const it of shows) { rederive(it); items.set(it.id, it); }
+  render();
+  navigator.storage?.persist?.();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e => console.warn(e));
+  checkAll();
+} catch (e) {
+  console.error(e);
+  $('#list').innerHTML = '<div class="empty"><h2>TV watchlist can’t open its storage</h2><p>Private browsing or full storage can cause this. Try a normal window, or free up some space.</p></div>';
+}
