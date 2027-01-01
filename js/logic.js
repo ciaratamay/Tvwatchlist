@@ -232,6 +232,7 @@ export function parseList(text) {
 }
 
 const norm = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, 'and').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+export const sameName = (a, b) => norm(a) === norm(b);
 // Search results arrive best match first; prefer exact title and year over that order.
 export function rankResults(results, title, year) {
   const t = norm(title);

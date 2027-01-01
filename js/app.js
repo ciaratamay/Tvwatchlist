@@ -22,7 +22,7 @@ const defaults = () => ({
 });
 let set = defaults(), tags = [], items = new Map(), today = L.isoDate(new Date());
 const q = { new: '', upcoming: '', all: '', todo: '' };
-const expanded = new Set();
+const expanded = new Set(), finding = new Set();
 let checking = '', installEvt = null;
 
 /* ---------- saving ---------- */
@@ -160,35 +160,58 @@ const btn = (a, label, cls = '', attrs = '') => `<button type="button" class="bt
 const openBtn = (it, inner) => `<button type="button" class="open" data-a="show" data-id="${esc(it.id)}">${poster(it)}<span class="info">${inner}</span></button>`;
 const freshNews = it => it.mine.news && Date.now() - it.mine.news.at < 14 * DAY && it.mine.news.date > today;
 
+/* Update the page to match new HTML while keeping the elements already there, so the box you're typing in,
+   its cursor and the phone keyboard are left alone. */
+function morph(box, html) { const t = document.createElement('template'); t.innerHTML = html; morphKids(box, t.content); }
+const sameKind = (a, b) => a.nodeName === b.nodeName && (a.id || '') === (b.id || '');
+function morphKids(old, next) {
+  let o = old.firstChild;
+  for (let n = next.firstChild, after; n; n = after) {
+    after = n.nextSibling;
+    let m = o; while (m && !sameKind(m, n)) m = m.nextSibling;
+    if (!m || (!n.id && m !== o)) { old.insertBefore(n, o); continue; } // nothing to reuse here
+    while (o !== m) { const gone = o; o = o.nextSibling; gone.remove(); }
+    o = m.nextSibling; morphNode(m, n);
+  }
+  while (o) { const gone = o; o = o.nextSibling; gone.remove(); }
+}
+function morphNode(o, n) {
+  if (o.nodeType !== 1) { if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue; return; }
+  for (const a of [...o.attributes]) if (!n.hasAttribute(a.name)) o.removeAttribute(a.name);
+  for (const a of n.attributes) if (o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value);
+  const typing = o === document.activeElement && o.matches('input:not([type=checkbox]),textarea');
+  if (o.nodeName === 'TEXTAREA') { if (!typing && o.value !== n.value) o.value = n.value; return; }
+  morphKids(o, n);
+  if (o.type === 'checkbox') o.checked = n.hasAttribute('checked');
+  else if (o.nodeName === 'SELECT') { const pick = [...o.options].findIndex(x => x.hasAttribute('selected')); o.selectedIndex = Math.max(0, pick); }
+  else if (o.nodeName === 'INPUT' && !typing && o.value !== n.getAttribute('value')) o.value = n.getAttribute('value') || '';
+}
+
 /* ---------- main screen ---------- */
 function render() { renderTop(); renderTools(); renderList(); }
 let soon; const renderSoon = () => { clearTimeout(soon); soon = setTimeout(() => { render(); if (sheet?.live) renderSheet(); }, 120); };
 
-function renderTop() {
-  $('#top').innerHTML = `<div class="bar"><h1>TV watchlist</h1>
-    <button type="button" class="addb" data-a="add">${icon('plus')}Add</button>
-    <button type="button" class="icon" data-a="settings" aria-label="Settings">${icon('gear')}</button></div>`;
+function renderTop() { // the header and its text box are fixed in index.html and never redrawn
   const n = [...items.values()].filter(i => inTab(i, 'new') && i.d.newest && L.daysBetween(i.d.newest, today) < 7).length;
   $('#nav').innerHTML = Object.entries(TABS).map(([k, v]) => `<button type="button" data-a="tab" data-v="${k}" ${set.tab === k ? 'aria-current="page"' : ''}>${icon(k)}${v}${k === 'new' && n ? `<span class="badge" title="Out in the last 7 days">${n}</span>` : ''}</button>`).join('');
 }
 const activeGroups = tab => { const f = set.tabs[tab].f; return tabFilters(tab).flatMap(k => { const g = f.groups[k]; return g ? [...g.inc.map(v => [k, v, 'inc']), ...g.exc.map(v => [k, v, 'exc'])] : []; }); };
 function renderTools() {
   const tab = set.tab, t = set.tabs[tab], act = activeGroups(tab);
-  const el = $('#tools'), focused = document.activeElement?.id === 'q', pos = focused && document.activeElement.selectionStart;
   const rule = t.sort.find(r => set.sorts.includes(r.key));
   const views = set.views.filter(v => v.tab === tab);
   const quick = tab === 'all' || tab === 'todo' ? tags : [];
   const g = t.f.groups.tags;
   const others = act.filter(([k]) => !(k === 'tags' && quick.length));
-  el.innerHTML = `<div class="tools">
-    <input id="q" class="search" type="search" placeholder="Find in ${esc(TABS[tab])}" aria-label="Find in ${esc(TABS[tab])}" value="${esc(q[tab])}">
+  morph($('#tools'), `<div class="tools">
     ${btn('filters', act.length ? `Filter (${act.length})` : 'Filter')}
     ${tab === 'upcoming' ? '' : btn('sorts', rule ? `Sort: ${esc(L.sortDef(rule.key).label)}` : 'Sort')}
+    <button type="button" class="btn find" data-a="find" aria-expanded="${finding.has(tab)}" aria-label="Search your saved shows">${icon('search')}</button>
   </div>
+  <div>${finding.has(tab) ? `<input id="q" type="search" style="margin-top:8px" placeholder="Search saved shows in ${esc(TABS[tab])}" aria-label="Search saved shows in ${esc(TABS[tab])}" value="${esc(q[tab])}" autocomplete="off" spellcheck="false">` : ''}</div>
   ${views.length ? `<div class="chips row" aria-label="Saved views">${views.map(v => `<button type="button" class="chip" data-a="useView" data-id="${v.id}">${esc(v.name)}</button>`).join('')}</div>` : ''}
   ${quick.length && set.filters.includes('tags') ? `<div class="chips row" aria-label="Tags">${quick.map(x => chip('tags', x.id, g)).join('')}</div>` : ''}
-  ${others.length ? `<div class="chips row" aria-label="Active filters">${others.map(([k, v, c]) => `<button type="button" class="chip ${c}" data-a="unfilter" data-k="${k}" data-v="${esc(v)}" aria-label="Remove filter ${esc(L.optionName(k, v, tags))}">${esc(L.optionName(k, v, tags))} <span aria-hidden="true">×</span></button>`).join('')}</div>` : ''}`;
-  if (focused) { const i = $('#q'); i.focus(); try { i.setSelectionRange(pos, pos); } catch { /* not supported */ } }
+  ${others.length ? `<div class="chips row" aria-label="Active filters">${others.map(([k, v, c]) => `<button type="button" class="chip ${c}" data-a="unfilter" data-k="${k}" data-v="${esc(v)}" aria-label="Remove filter ${esc(L.optionName(k, v, tags))}">${esc(L.optionName(k, v, tags))} <span aria-hidden="true">×</span></button>`).join('')}</div>` : ''}`);
 }
 const chip = (k, v, g) => {
   const st = g?.inc.includes(v) ? 'inc' : g?.exc.includes(v) ? 'exc' : '';
@@ -210,10 +233,10 @@ function renderList() {
 const emptyState = tab => {
   const none = !items.size;
   const [h, p, b] = {
-    new: none ? ['Add what you’re watching', 'Search for a show and its episodes, air dates and poster fill in. Unwatched episodes land here.', btn('add', 'Add a show', 'main')] : ['You’re all caught up', 'Episodes show up here on the day they air.', ''],
+    new: none ? ['Add what you’re watching', 'Type its name in the box at the top. Episodes, air dates and the poster fill in, and unwatched episodes land here.', ''] : ['You’re all caught up', 'Episodes show up here on the day they air.', ''],
     upcoming: ['Nothing on the way', 'New seasons and weekly episodes appear here once a show you watch is renewed or has dates.', ''],
-    all: ['No shows yet', 'Everything you add ends up here, with your ratings and tags.', btn('add', 'Add a show', 'main')],
-    todo: ['Your list is empty', 'Search for a show, or paste a list of recommendations and they’ll all be looked up.', btn('paste', 'Paste a list', 'main')]
+    all: ['No shows yet', 'Everything you add ends up here, with your ratings and tags.', ''],
+    todo: ['Your list is empty', 'Type a show’s name in the box at the top, or paste in a whole list of recommendations.', '']
   }[tab];
   return `<div class="empty" style="margin-top:14px"><h2>${h}</h2><p>${p}</p>${b}</div>`;
 };
@@ -256,7 +279,7 @@ const gridList = list => `<ul class="grid">${list.map(it => `<li><button type="b
 let sheet = null;
 const dlg = $('#sheet');
 function openSheet(s) {
-  sheet = s; $('#sheetIn').innerHTML = '';
+  sheet = s; $('#sheetIn').innerHTML = ''; dlg.classList.toggle('short', s.kind === 'confirm');
   if (!dlg.open) dlg.showModal();
   dlg.append($('#toast'));
   renderSheet();
@@ -269,16 +292,10 @@ let downOnBackdrop = false;
 dlg.addEventListener('pointerdown', e => { downOnBackdrop = e.target === dlg; });
 dlg.addEventListener('click', e => { if (e.target === dlg && downOnBackdrop) closeSheet(); });
 
-const sel = n => n && (n.id ? '#' + CSS.escape(n.id) : n.dataset?.a || n.dataset?.c ? [...'acidkve'].filter(k => n.dataset[k] != null || (k === 'i' && n.dataset.id != null)).map(k => k === 'i' ? `[data-id="${CSS.escape(n.dataset.id)}"]` : k === 'd' ? '' : `[data-${k}="${CSS.escape(n.dataset[k])}"]`).join('') : '');
 function renderSheet() {
   if (!sheet) return;
   const [head, body, foot] = sheet.view();
-  const box = $('#sheetIn'), top = box.querySelector('.sb')?.scrollTop || 0;
-  const act = box.contains(document.activeElement) ? document.activeElement : null, key = sel(act), typed = act?.matches('input,textarea') && !act.matches('[type=checkbox]') ? act.value : null;
-  box.innerHTML = `<div class="sh"><h2>${esc(head)}</h2><button type="button" class="icon" data-a="close" aria-label="Close">${icon('x')}</button></div><div class="sb">${body}</div>${foot ? `<div class="sf">${foot}</div>` : ''}`;
-  box.querySelector('.sb').scrollTop = top;
-  const back = key && box.querySelector(key);
-  if (back) { if (typed != null && !back.dataset.reset) back.value = typed; back.focus({ preventScroll: true }); }
+  morph($('#sheetIn'), `<div class="sh"><h2>${esc(head)}</h2><button type="button" class="icon" data-a="close" aria-label="Close">${icon('x')}</button></div><div class="sb">${body}</div>${foot ? `<div class="sf">${foot}</div>` : ''}`);
 }
 const DONE = btn('close', 'Done', 'main');
 
@@ -321,19 +338,64 @@ function showSheet(id) {
   if (it0.show.tvmazeId && !it0.show.fetchedAt) refresh(it0, true).catch(() => {});
 }
 
-/* add: search, paste, by hand */
-function addSheet(mode = 'search', linkId) {
-  const st = set.tab === 'todo' ? 'todo' : set.tab === 'all' ? 'watched' : 'watching';
-  openSheet({ kind: 'add', mode, linkId, status: mode === 'paste' ? 'todo' : st, q: linkId ? items.get(linkId).show.name : '', results: null, err: '', tags: [], from: '', priority: 0, rows: null, text: '', view() {
-    if (this.mode === 'paste') return pasteView(this);
-    const pick = linkId ? '' : `<div class="f"><span class="lab">Add to</span>${segStatus(this.status)}</div>`;
-    const res = this.err ? `<p class="bad">${esc(this.err)}</p>` : this.busy ? '<p class="soft">Searching…</p>' : !this.results ? '' : !this.results.length ? '<p>TVmaze has nothing by that name.</p>' :
-      `<ul class="rows">${this.results.map((s, i) => { const have = findTm(s.tvmazeId); return `<li>${poster({ show: s })}<span class="info">${title(s)}<span class="small soft">${esc([s.network, s.genres.slice(0, 2).join(', ')].filter(Boolean).join(', '))}</span></span>${have && have.id !== linkId ? `<button type="button" class="link small" data-a="show" data-id="${esc(have.id)}">In ${L.STATUSES[have.mine.status]}</button>` : btn('addResult', linkId ? 'Use this' : 'Add', '', `data-v="${i}" aria-label="${linkId ? 'Use' : 'Add'} ${esc(s.name)} ${s.year || ''}"`)}</li>`; }).join('')}</ul>`;
-    return [linkId ? 'Find on TVmaze' : 'Add a show', `${pick}<div class="f"><label for="find">Show name</label><input type="search" id="find" data-focus data-i="find" value="${esc(this.q)}" autocomplete="off" enterkeyhint="search"></div>${linkId ? '' : `<div class="f"><label for="aFrom">Recommended by (optional)</label><input type="text" id="aFrom" list="people" data-i="from" value="${esc(this.from)}" autocomplete="off">${peopleList()}</div>`}${res}
-      ${linkId ? '' : `<p style="margin-top:16px" class="hstack"><button type="button" class="link" data-a="byHand">${this.q.trim() ? `Add “${esc(this.q.trim())}” by hand` : 'Add a show by hand'}</button></p>`}`,
-      linkId ? '' : btn('pasteMode', 'Paste a list', 'left') + DONE];
+/* add: one box for a single show or a pasted list */
+const box = $('#addBox');
+const find = { text: '', results: null, err: '', busy: false, pasted: false, year: null, note: '' };
+const NOFILL = 'autocomplete="off" autocorrect="off" spellcheck="false"';
+function resetAdd() { clearTimeout(findTimer); Object.assign(find, { text: '', results: null, err: '', busy: false, pasted: false, token: null, list: null }); box.value = ''; growBox(); renderMatches(); }
+function growBox() { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight + 2, 110) + 'px'; $('#addClear').hidden = !box.value; }
+function typed(text) {
+  // A jump of several letters is a paste (or a phone keyboard's clipboard button, which sends no paste event).
+  const jump = text.length - find.text.length > 8;
+  if (jump) find.pasted = true; else if (!text) find.pasted = false;
+  find.text = text; growBox(); clearTimeout(findTimer);
+  const list = L.parseList(text), lines = text.split('\n').filter(l => l.trim()).length;
+  if (lines > 1 && list.rows.length > 1) { Object.assign(find, { token: null, busy: false, err: '', results: [], list }); renderMatches(); if (jump) reviewList(list); return; }
+  find.list = null;
+  if (!text.trim()) { find.token = null; find.results = null; find.err = ''; find.busy = false; renderMatches(); return; }
+  findTimer = setTimeout(runFind, 350);
+}
+async function runFind() {
+  const list = L.parseList(find.text), one = list.rows.length === 1 ? list.rows[0] : { title: find.text.trim().replace(/\s+/g, ' ').slice(0, 200), year: null, note: '' };
+  if (!one.title || (find.list && /\n/.test(find.text.trim()))) return;
+  const mine = find.token = {};
+  Object.assign(find, { busy: true, err: '', name: one.title, year: one.year, note: one.note }); renderMatches();
+  try { const r = await TV.searchShows(one.title); if (find.token !== mine) return; find.results = L.rankResults(r, one.title, one.year); }
+  catch { if (find.token !== mine) return; find.results = null; find.err = navigator.onLine ? 'TVmaze didn’t answer. Try again in a moment, or add it by name below.' : 'You’re offline, so only the name can be added for now.'; }
+  find.busy = false;
+  // "Severance, The Bear" is two shows, but "Love, Victor" is one: it's a list only if no show has the whole text as its name.
+  find.list = list.rows.length > 1 && !find.results?.some(x => L.sameName(x.name, find.text)) ? list : null;
+  renderMatches();
+  if (find.list && find.pasted) { find.pasted = false; reviewList(find.list); }
+}
+function renderMatches() {
+  const f = find, on = f.text.trim() && (f.busy || f.results || f.err);
+  morph($('#matches'), !on ? '' : `<div class="panel"><p class="small soft" role="status">${f.busy ? 'Searching…' : f.err ? `<span class="bad">${esc(f.err)}</span>` : f.list ? 'This looks like a list' : f.results.length ? 'Tap a show to add it' : 'TVmaze has nothing by that name'}</p>
+    <ul class="rows">${f.list ? `<li><button type="button" class="open" data-a="addList"><span class="info"><span class="name">Add these ${f.list.rows.length} shows</span><span class="small soft">${esc(f.list.rows.map(r => r.title).join(', '))}</span></span></button></li>` : ''}
+    ${(f.results || []).map((s, i) => { const have = findTm(s.tvmazeId); return `<li><button type="button" class="open" ${have ? `data-a="show" data-id="${esc(have.id)}"` : `data-a="choose" data-v="${i}"`}>${poster({ show: s })}<span class="info">${title(s)}<span class="small soft">${esc([s.network, s.genres.slice(0, 2).join(', ')].filter(Boolean).join(', '))}</span>${have ? `<span class="small"><strong>Already in ${L.STATUSES[have.mine.status]}</strong></span>` : ''}</span></button></li>`; }).join('')}
+    ${f.busy || f.list ? '' : `<li><button type="button" class="open" data-a="choose" data-v="-1"><span class="info"><span class="name">Add “${esc(f.name)}” by name only</span><span class="small soft">For shows that aren’t listed. You can fill in the details yourself.</span></span></button></li>`}</ul></div>`);
+}
+function confirmSheet(show, note) {
+  openSheet({ kind: 'confirm', show, note, from: '', view() {
+    const s = this.show;
+    return ['Add this show?', `<div class="hero">${poster({ show: s })}<div class="info" style="align-content:start">${title(s)}${[s.network, s.genres.join(', ')].filter(Boolean).map(x => `<span class="small">${esc(x)}</span>`).join('')}${s.summary ? `<span class="small soft note" style="-webkit-line-clamp:4">${esc(s.summary)}</span>` : ''}</div></div>
+      <div class="f"><label for="aFrom">Recommended by (optional)</label><input type="text" id="aFrom" list="people" data-i="from" value="${esc(this.from)}" ${NOFILL}>${peopleList()}</div>
+      <div class="f" style="margin:0"><span class="lab">Add to</span><div class="picks">${['todo', 'watching', 'watched'].map(k => btn('confirmAdd', L.STATUSES[k], '', `data-v="${k}"`)).join('')}</div></div>`, btn('close', 'Cancel')];
   } });
-  if (linkId) doSearch(sheet);
+}
+function reviewList(list) {
+  const s = { kind: 'review', status: 'todo', from: '', tags: [], priority: 0, skipped: list.skipped, rows: list.rows.map(x => ({ ...x, state: 'wait', on: true, results: null, pick: -1 })), view() { return pasteView(this); } };
+  box.blur(); openSheet(s);
+  (async () => { for (const x of s.rows) { if (sheet !== s) return; await lookupRow(s, x); } })();
+}
+/* match a hand-added show to TVmaze */
+function linkSheet(linkId) {
+  openSheet({ linkId, q: items.get(linkId).show.name, results: null, err: '', view() {
+    const res = this.err ? `<p class="bad">${esc(this.err)}</p>` : this.busy ? '<p class="soft">Searching…</p>' : !this.results ? '' : !this.results.length ? '<p>TVmaze has nothing by that name.</p>' :
+      `<ul class="rows">${this.results.map((s, i) => { const have = findTm(s.tvmazeId); return `<li>${poster({ show: s })}<span class="info">${title(s)}<span class="small soft">${esc(s.network)}</span></span>${have ? `<span class="small">Already in ${L.STATUSES[have.mine.status]}</span>` : btn('useMatch', 'Use this', '', `data-v="${i}" aria-label="Use ${esc(s.name)} ${s.year || ''}"`)}</li>`; }).join('')}</ul>`;
+    return ['Find on TVmaze', `<div class="f"><label for="find">Show name</label><input type="search" id="find" data-i="find" value="${esc(this.q)}" ${NOFILL}></div><div>${res}</div>`, btn('close', 'Cancel')];
+  } });
+  doSearch(sheet);
 }
 const segStatus = cur => `<div class="seg">${['watching', 'todo', 'watched'].map(k => `<button type="button" class="chip ${cur === k ? 'inc' : ''}" data-a="addTo" data-v="${k}" aria-pressed="${cur === k}">${L.STATUSES[k]}</button>`).join('')}</div>`;
 let findTimer;
@@ -347,18 +409,18 @@ async function doSearch(s) {
   if (sheet === s) renderSheet();
 }
 function pasteView(s) {
-  const opts = `<div class="f"><span class="lab">Add to</span>${segStatus(s.status)}</div>
+  const opts = `
     <div class="f"><span class="lab">Priority for all of them</span><div class="seg">${[3, 2, 1, 0].map(p => `<button type="button" class="chip ${s.priority === p ? 'inc' : ''}" data-a="pPrio" data-v="${p}" aria-pressed="${s.priority === p}">${L.PRIORITIES[p]}</button>`).join('')}</div></div>
     <div class="f"><span class="lab">Tags for all of them</span><div class="chips">${tags.map(t => `<button type="button" class="chip ${s.tags.includes(t.id) ? 'inc' : ''}" data-a="pTag" data-v="${t.id}" aria-pressed="${s.tags.includes(t.id)}">${esc(t.name)}</button>`).join('')}</div><form class="hstack" data-f="pNewTag"><input type="text" id="pNewTag" name="name" maxlength="40" placeholder="New tag" aria-label="New tag" autocomplete="off" data-reset="1"><button class="btn">Add tag</button></form></div>`;
-  if (!s.rows) return ['Paste a list', `<div class="f"><label for="paste">One show per line. Bullets, numbers, years and descriptions are fine.</label><textarea id="paste" rows="12" data-focus data-i="paste" placeholder="1. Halt and Catch Fire (2014) – the early days of PCs">${esc(s.text)}</textarea></div>${s.err ? `<p class="bad">${esc(s.err)}</p>` : ''}`, btn('searchMode', 'Search instead', 'left') + btn('lookup', 'Look them up', 'main')];
   const n = s.rows.filter(r => r.on).length, upd = s.rows.filter(r => r.have && rowFrom(s, r).trim()).length, left = s.rows.filter(r => r.state === 'wait').length;
-  return ['Check the matches', `<p class="soft" style="margin-bottom:12px">${left ? `Looking up ${s.rows.length - left + 1} of ${s.rows.length}…` : 'Change any that matched the wrong show.'}${s.skipped ? ` Skipped ${plural(s.skipped, 'line')} that didn’t look like a title.` : ''}</p>
+  return [`Add ${plural(s.rows.length, 'show')}?`, `<p class="soft" style="margin-bottom:12px">${left ? `Looking up ${s.rows.length - left + 1} of ${s.rows.length}…` : 'Change any that matched the wrong show.'}${s.skipped ? ` Skipped ${plural(s.skipped, 'line')} that didn’t look like a title.` : ''}</p>
+    <div class="f"><span class="lab">Add to</span>${segStatus(s.status)}</div>
     <div class="f"><label for="pFrom">Who recommended these?</label><input type="text" id="pFrom" list="people" data-i="from" value="${esc(s.from)}" placeholder="Leave empty if nobody did" autocomplete="off">${peopleList()}<span class="small soft">Fills in every show below. Change any that came from someone else.</span></div>
     <ul class="rows" style="margin-bottom:20px">${s.rows.map((r, i) => { const m = r.results?.[r.pick]; return `<li class="wrap"><input type="checkbox" data-c="pOn" data-v="${i}" ${r.on ? 'checked' : ''} ${r.have ? 'disabled' : ''} aria-label="Add ${esc(r.title)}">${poster({ show: m || { name: r.title } })}<span class="info">
       <span class="hstack"><input type="text" id="pt${i}" data-c="pTitle" data-v="${i}" value="${esc(r.title)}" aria-label="Title to look up"></span>
       ${r.state === 'wait' ? '<span class="small soft">Looking up…</span>' : r.state === 'fail' ? '<span class="small bad">Couldn’t reach TVmaze. It’ll be added by name only.</span>' : r.results.length ? `<select id="ps${i}" data-c="pPick" data-v="${i}" aria-label="Match for ${esc(r.title)}">${r.results.map((x, j) => `<option value="${j}" ${j === r.pick ? 'selected' : ''}>${esc(x.name)}${x.year ? ` (${x.year})` : ''}${x.network ? `, ${esc(x.network)}` : ''}</option>`).join('')}<option value="-1" ${r.pick < 0 ? 'selected' : ''}>None of these, add by name only</option></select>` : '<span class="small">Not on TVmaze. It’ll be added by name only.</span>'}
       ${r.have ? `<span class="small">Already in ${L.STATUSES[r.have]}. Only the recommendation will be added.</span>` : ''}<span class="hstack small"><label for="pf${i}">From</label><input type="text" id="pf${i}" list="people" data-i="rowFrom" data-v="${i}" value="${esc(rowFrom(s, r))}" aria-label="Who recommended ${esc(r.title)}" autocomplete="off"></span>${r.note ? `<span class="small soft note">${esc(r.note)}</span>` : ''}</span></li>`; }).join('')}</ul>${opts}`,
-    btn('pBack', 'Back', 'left') + btn('pAdd', left ? 'Looking up…' : n || !upd ? `Add ${plural(n, 'show')}` : 'Save recommendations', 'main', left || !(n || upd) ? 'disabled' : '')];
+    btn('close', 'Cancel', 'left') + btn('pAdd', left ? 'Looking up…' : n || !upd ? `Add ${n} to ${L.STATUSES[s.status]}` : 'Save recommendations', 'main', left || !(n || upd) ? 'disabled' : '')];
 }
 const rowFrom = (s, r) => r.from ?? s.from; // a show follows the whole list until you edit it
 async function lookupRow(s, r) {
@@ -380,13 +442,12 @@ async function lookupRow(s, r) {
 }
 function markHave(r) { const m = r.results?.[r.pick], h = m ? findTm(m.tvmazeId) : [...items.values()].find(i => i.show.name.toLowerCase() === r.title.toLowerCase() && r.state !== 'wait'); r.have = h?.mine.status || null; r.on = !h; }
 
-/* by hand */
-function editSheet(id, name = '', status = 'watching', from = '') {
-  const it = items.get(id), s = it?.show || blankShow({ name });
-  openSheet({ kind: 'edit', id, status, from, poster: it?.mine.poster || null, view() {
-    return [it ? 'Edit show' : 'Add by hand', `<form id="ef" data-f="edit">
-      ${it ? '' : `<div class="f"><span class="lab">Add to</span>${segStatus(this.status)}</div>`}
-      <div class="f"><label for="en">Name</label><input type="text" id="en" name="name" required maxlength="200" value="${esc(s.name)}" ${it ? '' : 'data-focus'}></div>
+/* details of a show that isn't on TVmaze */
+function editSheet(id) {
+  const it = items.get(id), s = it.show;
+  openSheet({ kind: 'edit', id, poster: it.mine.poster || null, view() {
+    return ['Edit show', `<form id="ef" data-f="edit">
+      <div class="f"><label for="en">Name</label><input type="text" id="en" name="name" required maxlength="200" value="${esc(s.name)}"></div>
       <div class="two"><div class="f"><label for="ey">Year it started</label><input type="number" id="ey" name="year" min="1920" max="2100" value="${s.year || ''}"></div>
       <div class="f"><label for="er">Episode length, minutes</label><input type="number" id="er" name="runtime" min="1" max="600" value="${s.runtime || ''}"></div>
       <div class="f"><label for="et">Type of show</label><input type="text" id="et" name="type" list="types" value="${esc(s.type)}"><datalist id="types">${['Scripted', 'Animation', 'Documentary', 'Reality', 'Panel Show', 'Talk Show', 'Game Show'].map(x => `<option value="${x}">`).join('')}</datalist></div>
@@ -394,7 +455,7 @@ function editSheet(id, name = '', status = 'watching', from = '') {
       <div class="f"><label for="eg">Genres, separated by commas</label><input type="text" id="eg" name="genres" value="${esc(s.genres.join(', '))}"></div>
       <label class="set-row"><input type="checkbox" id="ea" name="running" ${s.status !== 'Ended' ? 'checked' : ''}>More seasons are expected</label>
       <div class="f" style="margin-top:14px"><span class="lab">Poster</span><div class="hstack">${this.poster ? `<img class="poster" src="${esc(this.poster)}" alt="">` : ''}${btn('posterPick', this.poster ? 'Change picture' : 'Choose a picture')}${this.poster ? btn('posterClear', 'Remove picture') : ''}</div></div></form>`,
-      btn('close', 'Cancel') + `<button class="btn main" form="ef">${it ? 'Save' : 'Add show'}</button>`];
+      btn('close', 'Cancel') + `<button class="btn main" form="ef">Save</button>`];
   } });
 }
 async function shrink(file) {
@@ -573,7 +634,14 @@ const tabSet = () => set.tabs[set.tab];
 const redraw = () => { saveSet(); renderTools(); renderList(); renderSheet(); };
 const A = {
   tab(e) { set.tab = e.v; saveSet(); render(); scrollTo(0, 0); },
-  add: () => addSheet(), paste: () => addSheet('paste'), settings: () => settingsSheet(), custom: () => settingsSheet(true), filters: filterSheet, sorts: sortSheet, export: exportSheet, close: closeSheet,
+  add() { box.focus(); scrollTo(0, 0); }, addClear() { resetAdd(); box.focus(); }, addList: () => reviewList(find.list),
+  choose(e) { const s = e.v === '-1' ? blankShow({ name: find.name, year: find.year }) : find.results[e.v]; box.blur(); confirmSheet(s, find.note); },
+  confirmAdd(e) {
+    const { show, note, from } = sheet, it = addShow(show, { status: e.v, from: names(from), notes: note || '' });
+    resetAdd(); closeSheet(); fetchNew([it]);
+    toast(`${show.name} added to ${L.STATUSES[e.v]}`, () => { items.delete(it.id); DB.delShow(it.id).catch(failed); render(); });
+  },
+  find() { const t = set.tab; if (finding.has(t)) { finding.delete(t); q[t] = ''; } else finding.add(t); renderTools(); renderList(); $('#q')?.focus(); }, settings: () => settingsSheet(), custom: () => settingsSheet(true), filters: filterSheet, sorts: sortSheet, export: exportSheet, close: closeSheet,
   show: e => showSheet(e.id),
   layout() { set.layout = set.layout === 'rows' ? 'grid' : 'rows'; saveSet(); renderList(); },
   undo() { const u = toastUndo; $('#toast').classList.remove('on'); toastUndo = null; u?.(); },
@@ -590,7 +658,7 @@ const A = {
   unfilter(e) { const g = tabSet().f.groups[e.k]; g.inc = g.inc.filter(v => v !== e.v); g.exc = g.exc.filter(v => v !== e.v); redraw(); },
   mode(e) { const g = tabSet().f.groups[e.k]; g.mode = g.mode === 'all' ? 'any' : 'all'; redraw(); },
   match(e) { tabSet().f.match = e.v; redraw(); },
-  clear() { tabSet().f = L.newFilter(); q[set.tab] = ''; redraw(); }, clearF() { tabSet().f = L.newFilter(); redraw(); },
+  clear() { tabSet().f = L.newFilter(); q[set.tab] = ''; finding.delete(set.tab); redraw(); }, clearF() { tabSet().f = L.newFilter(); redraw(); },
   useView(e) { const v = set.views.find(x => x.id === e.id); tabSet().f = structuredClone(v.f); tabSet().sort = structuredClone(v.sort); redraw(); toast(`Showing ${v.name}`); },
   delView(e) { set.views = set.views.filter(v => v.id !== e.id); redraw(); },
   sortDir(e) { const r = tabSet().sort.find(x => x.key === e.v); r.dir = r.dir === 'asc' ? 'desc' : 'asc'; redraw(); },
@@ -607,30 +675,14 @@ const A = {
   delSeason(e) { const it = cur(), n = Number(e.v), before = structuredClone(it.show); it.show.episodes = it.show.episodes.filter(x => x.s !== n); it.show.seasons = it.show.seasons.filter(x => x.n !== n); save(it); render(); renderSheet(); toast(`Season ${n} removed`, () => { it.show = before; save(it); render(); renderSheet(); }); },
   remove() { const it = cur(); items.delete(it.id); DB.delShow(it.id).catch(failed); closeSheet(); toast(`${it.show.name} removed`, () => { save(it); render(); }); },
   async refresh() { const it = cur(); toast('Updating…'); try { await refresh(it, true); toast('Up to date'); } catch { toast('TVmaze didn’t answer. Try again shortly.'); } },
-  edit: () => editSheet(sheet.id), link: () => addSheet('search', sheet.id),
+  edit: () => editSheet(sheet.id), link: () => linkSheet(sheet.id),
   // adding
   addTo(e) { sheet.status = e.v; renderSheet(); },
-  pasteMode() { sheet.mode = 'paste'; sheet.status = 'todo'; renderSheet(); $('#paste')?.focus(); }, searchMode() { sheet.mode = 'search'; sheet.err = ''; renderSheet(); $('#find')?.focus(); },
-  byHand: () => editSheet(null, sheet.q.trim(), sheet.status, sheet.from),
-  addResult(e) {
-    const s = sheet, show = s.results[e.v];
-    if (s.linkId) {
-      const it = items.get(s.linkId); toast('Loading episodes…');
-      TV.loadShow(show.tvmazeId, true).then(async f => { await applyShow(it, f); showSheet(it.id); toast(`Matched to ${f.name}`); }).catch(() => toast('TVmaze didn’t answer. Try again shortly.'));
-      return;
-    }
-    const it = addShow(show, { status: s.status, from: names(s.from) });
-    fetchNew([it]); render();
-    if (s.status === 'todo') { renderSheet(); toast(`${show.name} added to To watch`); } else { showSheet(it.id); toast(`${show.name} added`); }
+  useMatch(e) {
+    const it = items.get(sheet.linkId), show = sheet.results[e.v]; toast('Loading episodes…');
+    TV.loadShow(show.tvmazeId, true).then(async f => { await applyShow(it, f); showSheet(it.id); toast(`Matched to ${f.name}`); }).catch(() => toast('TVmaze didn’t answer. Try again shortly.'));
   },
-  async lookup() {
-    const s = sheet, r = L.parseList(s.text);
-    if (!r.rows.length) { s.err = 'No show names found. Put one on each line.'; renderSheet(); return; }
-    s.err = ''; s.skipped = r.skipped; s.rows = r.rows.map(x => ({ ...x, state: 'wait', on: true, results: null, pick: -1 }));
-    const rows = s.rows; renderSheet();
-    for (const x of rows) { if (sheet !== s || s.rows !== rows) return; await lookupRow(s, x); }
-  },
-  pBack() { sheet.rows = null; renderSheet(); }, pPrio(e) { sheet.priority = Number(e.v); renderSheet(); },
+  pPrio(e) { sheet.priority = Number(e.v); renderSheet(); },
   pTag(e) { sheet.tags = sheet.tags.includes(e.v) ? sheet.tags.filter(t => t !== e.v) : [...sheet.tags, e.v]; renderSheet(); },
   pAdd() {
     const s = sheet, base = Date.now(), rows = s.rows.filter(r => r.on);
@@ -643,7 +695,7 @@ const A = {
     }
     // First in your list counts as newest, so "Date added" keeps the pasted order.
     const added = rows.map((r, i) => addShow(r.results?.[r.pick] || blankShow({ name: r.title, year: r.year }), { status: s.status, priority: s.priority, tags: [...s.tags], notes: r.note || '', from: names(rowFrom(s, r)), addedAt: base + rows.length - i }));
-    if (added.length) { set.tab = s.status === 'todo' ? 'todo' : 'all'; saveSet(); } closeSheet(); fetchNew(added);
+    resetAdd(); closeSheet(); fetchNew(added);
     toast([added.length && `${plural(added.length, 'show')} added`, noted && `recommendation noted on ${plural(noted, 'show')} you already had`].filter(Boolean).join(', ') || 'Nothing to add');
   },
   personDel(e) { const had = [...items.values()].filter(i => i.mine.from?.includes(e.v)).map(i => [i, [...i.mine.from]]); renamePerson(e.v, null); toast(`${e.v} removed`, () => { for (const [i, f] of had) { i.mine.from = f; save(i); } redraw(); }); },
@@ -713,8 +765,8 @@ const F = { // forms
   edit(d) {
     const s = sheet, name = d.name.trim(); if (!name) return;
     const data = { name, year: Number(d.year) || null, runtime: Number(d.runtime) || null, type: d.type.trim(), network: d.network.trim(), genres: d.genres.split(',').map(x => x.trim()).filter(Boolean), status: d.running ? 'Running' : 'Ended' };
-    let it = items.get(s.id);
-    if (it) Object.assign(it.show, data); else it = addShow(blankShow(data), { status: s.status, from: names(s.from) });
+    const it = items.get(s.id); if (!it) return;
+    Object.assign(it.show, data);
     if (s.poster) it.mine.poster = s.poster; else delete it.mine.poster;
     save(it); render(); showSheet(it.id);
   }
@@ -724,6 +776,7 @@ function renderKeepForm() { // redraw the edit form without losing what's typed
   renderSheet(); for (const [id, x] of v) { const i = document.getElementById(id); if (i) typeof x === 'boolean' ? i.checked = x : i.value = x; }
 }
 function pasteButton() { const b = $('#sheet [data-a=pAdd]'); if (b) b.outerHTML = pasteView(sheet)[2].match(/<button[^>]*data-a="pAdd".*$/s)[0]; }
+box.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); if (box.value.trim()) { clearTimeout(findTimer); runFind(); } } }); // Enter searches, never adds
 let onFile;
 function pickFile(accept, fn) { const f = $('#file'); f.accept = accept; f.value = ''; onFile = fn; f.click(); }
 $('#file').addEventListener('change', e => { const f = e.target.files[0]; if (f) onFile?.(f); });
@@ -733,12 +786,12 @@ document.addEventListener('change', e => { const c = e.target.dataset?.c; if (c)
 document.addEventListener('submit', e => { const f = e.target.dataset.f; if (!f) return; e.preventDefault(); const d = Object.fromEntries(new FormData(e.target)); if (f !== 'edit') e.target.querySelectorAll('input[type=text]').forEach(i => { i.value = ''; }); F[f](d); });
 document.addEventListener('input', e => {
   const t = e.target;
-  if (t.id === 'q') { q[set.tab] = t.value; renderList(); }
+  if (t === box) typed(box.value);
+  else if (t.id === 'q') { q[set.tab] = t.value; renderList(); }
   else if (t.dataset.i === 'from') { // update rows in place: redrawing here would swallow a click on Add
     sheet.from = t.value;
     sheet.rows?.forEach((r, i) => { if (r.from == null) { const f = document.getElementById(`pf${i}`); if (f) f.value = t.value; } }); pasteButton();
   } else if (t.dataset.i === 'rowFrom') { sheet.rows[t.dataset.v].from = t.value; pasteButton(); }
-  else if (t.dataset.i === 'paste') sheet.text = t.value;
   else if (t.dataset.i === 'find') { const s = sheet; s.q = t.value; clearTimeout(findTimer); findTimer = setTimeout(() => { if (sheet === s) doSearch(s); }, 350); }
 });
 document.addEventListener('error', e => { // a poster that won't load becomes a plain tile

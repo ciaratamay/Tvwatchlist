@@ -18,13 +18,18 @@
 <symbol id="i-all" viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="10" rx="1"/><rect x="14" y="4" width="7" height="10" rx="1"/><path d="M3 18h7M14 18h7"/></symbol>
 <symbol id="i-todo" viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4.5L6 21z"/></symbol>
 <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5.5 5.5"/></symbol>
 <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
 <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
 <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
 <symbol id="i-up" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></symbol>
 <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
 </defs></svg>
-<header id="top"></header>
+<header id="top">
+  <div class="bar"><h1>TV watchlist</h1><button type="button" class="icon" data-a="settings" aria-label="Settings"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg></button></div>
+  <div class="addbar"><textarea id="addBox" rows="1" placeholder="Add a show, or paste a list" aria-label="Add a show, or paste a list" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"></textarea><button type="button" class="icon" id="addClear" data-a="addClear" aria-label="Clear" hidden><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+</header>
+<div id="matches"></div>
 <main id="view"><div id="tools"></div><div id="list"></div></main>
 <nav id="nav" aria-label="Main"></nav>
 <dialog id="sheet"><div id="sheetIn"></div></dialog>
