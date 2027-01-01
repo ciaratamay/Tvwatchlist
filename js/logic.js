@@ -127,6 +127,20 @@ export const optionName = (key, v, tags = []) => {
   const def = filterDef(key);
   return def.names?.[v] ?? (v === 'none' ? 'Not set' : v);
 };
+// One number and a direction, plus "not rated" if that's picked too.
+export const SCORE_MODES = { up: 'or higher', down: 'or lower' };
+export function scoreMatches(i, g) {
+  const n = i.mine.rating || i.mine.bulbs || 0, want = Number(g.inc.find(v => v !== 'none'));
+  if (!n) return g.inc.includes('none');
+  return !want ? false : g.mode === 'down' ? n <= want : n >= want;
+}
+// Filters saved when each number had its own tick: 3+4+5 becomes "3 or higher", 1+2 "2 or lower", a lone 4 "4 or higher".
+export function oldScore(inc) {
+  const n = inc.filter(v => v !== 'none').map(Number).filter(v => v >= 1 && v <= 5), none = inc.includes('none') ? ['none'] : [];
+  if (!n.length) return { inc: none, exc: [], mode: 'up' };
+  const lo = Math.min(...n), hi = Math.max(...n), mode = lo === 1 && hi < 5 ? 'down' : 'up';
+  return { inc: [String(mode === 'down' ? hi : lo), ...none], exc: [], mode };
+}
 export const newFilter = () => ({ match: 'all', groups: {} });
 
 // Included values make a group; groups combine by "all" or "any". Excluded values always remove a show.
@@ -137,6 +151,7 @@ export function matches(item, f, enabled) {
     if (!g || !enabled.includes(def.key)) continue;
     const vals = def.values(item);
     if (g.exc.some(v => vals.includes(v))) return false;
+    if (def.key === 'score') { if (g.inc.length) tests.push(scoreMatches(item, g)); continue; }
     if (g.inc.length) tests.push(def.many && g.mode === 'all' ? g.inc.every(v => vals.includes(v)) : g.inc.some(v => vals.includes(v)));
   }
   return !tests.length || (f.match === 'any' ? tests.some(Boolean) : tests.every(Boolean));

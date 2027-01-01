@@ -2,7 +2,7 @@ import * as L from './logic.js';
 import * as DB from './db.js';
 import * as TV from './tvmaze.js';
 
-const VERSION = '2027-01-01 v3'; // must match version.txt: when that file changes, open apps update themselves
+const VERSION = '2027-01-01 v4'; // must match version.txt: when that file changes, open apps update themselves
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const icon = n => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
@@ -12,7 +12,7 @@ const TABS = { new: 'New', upcoming: 'Upcoming', all: 'All shows', todo: 'To wat
 const DAY = 864e5;
 
 const defaults = () => ({
-  v: 6, tab: 'new', layout: 'rows', upcomingTodo: false, showBulbs: true, showStars: true, lastCheck: 0, lastBackup: 0,
+  v: 7, tab: 'new', layout: 'rows', upcomingTodo: false, showBulbs: true, showStars: true, lastCheck: 0, lastBackup: 0,
   filters: L.FILTERS.filter(f => !f.off).map(f => f.key), sorts: L.SORTS.filter(s => !s.off).map(s => s.key),
   tabs: {
     new: { f: L.newFilter(), sort: [{ key: 'newest', dir: 'desc' }] },
@@ -241,7 +241,7 @@ function renderTools() {
   <div>${kd === 'upcoming' ? `<label class="set-row"><input type="checkbox" data-c="upTodo" ${look().upcomingTodo ? 'checked' : ''}>Include To watch shows (${[...items.values()].filter(i => i.mine.status === 'todo' && isComing(i)).length})</label>` : ''}</div>
   ${views.length ? `<div class="chips row" aria-label="Saved views">${views.map(v => `<button type="button" class="chip" data-a="useView" data-id="${v.id}">${esc(v.name)}</button>`).join('')}</div>` : ''}
   ${quick.length && set.filters.includes('tags') ? `<div class="chips row" aria-label="Tags">${quick.map(x => chip('tags', x.id, g)).join('')}</div>` : ''}
-  ${others.length || grp ? `<div class="chips row" aria-label="Active filters">${grp ? `<button type="button" class="chip inc" data-a="group" data-v="" aria-label="Stop grouping">Grouped by ${L.GROUPS[grp].toLowerCase()} <span aria-hidden="true">×</span></button>` : ''}${others.map(([k, v, c]) => `<button type="button" class="chip ${c}" data-a="unfilter" data-k="${k}" data-v="${esc(v)}" aria-label="Remove filter ${esc(L.optionName(k, v, tags))}">${k === 'from' && v !== 'none' ? withIcon(v) : esc(L.optionName(k, v, tags))} <span aria-hidden="true">×</span></button>`).join('')}</div>` : ''}`);
+  ${others.length || grp ? `<div class="chips row" aria-label="Active filters">${grp ? `<button type="button" class="chip inc" data-a="group" data-v="" aria-label="Stop grouping">Grouped by ${L.GROUPS[grp].toLowerCase()} <span aria-hidden="true">×</span></button>` : ''}${others.map(([k, v, c]) => `<button type="button" class="chip ${c}" data-a="unfilter" data-k="${k}" data-v="${esc(v)}" aria-label="Remove filter ${esc(L.optionName(k, v, tags))}">${k === 'score' && v !== 'none' ? `Rated ${v} ${L.SCORE_MODES[t.f.groups.score.mode]}` : k === 'from' && v !== 'none' ? withIcon(v) : esc(L.optionName(k, v, tags))} <span aria-hidden="true">×</span></button>`).join('')}</div>` : ''}`);
 }
 const chip = (k, v, g) => {
   const st = g?.inc.includes(v) ? 'inc' : g?.exc.includes(v) ? 'exc' : '';
@@ -574,6 +574,11 @@ function filterSheet() {
       const vals = [...known.filter(v => def.always || present.has(v)), ...[...present].filter(v => !known.includes(v) && (g?.inc.includes(v) || g?.exc.includes(v)))];
       if (k === 'platform') for (const off of set.offPlatforms) if (vals.includes(off)) vals.splice(vals.indexOf(off), 1);
       if (!vals.length) return '';
+      if (k === 'score') {
+        const num = g?.inc.find(v => v !== 'none'), mode = g?.mode in L.SCORE_MODES ? g.mode : 'up', none = !!g?.inc.includes('none');
+        return `<div class="f"><span class="lab">${def.label}</span><div class="seg">${[1, 2, 3, 4, 5].map(v => `<button type="button" class="chip num ${num === String(v) ? 'inc' : ''}" data-a="score" data-v="${v}" aria-pressed="${num === String(v)}" aria-label="Rated ${v}">${v}</button>`).join('')}</div>
+          <div class="seg">${Object.entries(L.SCORE_MODES).map(([m, l]) => `<button type="button" class="chip ${num && mode === m ? 'inc' : ''}" data-a="scoreMode" data-v="${m}" ${num ? '' : 'disabled'} aria-pressed="${!!num && mode === m}">${l[0].toUpperCase() + l.slice(1)}</button>`).join('')}<button type="button" class="chip ${none ? 'inc' : ''}" data-a="score" data-v="none" aria-pressed="${none}">${num ? 'Plus not rated' : 'Not rated'}</button></div></div>`;
+      }
       const chips = `<div class="chips">${vals.map(v => chip(k, v, g)).join('')}</div>`, mode = def.many && g?.inc.length > 1 ? `<button type="button" class="link small" data-a="mode" data-k="${k}">${g.mode === 'all' ? 'Has all of these' : 'Has any of these'}</button>` : '';
       if (k === 'from' || k === 'platform') { // a sub-menu, closed until you want it
         const on = this.sub.has(k), n = (g?.inc.length || 0) + (g?.exc.length || 0);
@@ -698,13 +703,14 @@ function mergeSettings(s) { // keep only settings this version understands
   const keys = (list, defs, dflt) => Array.isArray(list) ? defs.map(f => f.key).filter(k => list.map(key).includes(k) || (k === 'from' && !(s.v >= 2)) || (k === 'seen' && !(s.v >= 4)) || (k === 'score' && !(s.v >= 5)) || (k === 'platform' && !(s.v >= 6)) || (k === 'genre' && defs === L.SORTS && !(s.v >= 6))) : dflt;
   const strs = a => Array.isArray(a) ? a.filter(v => typeof v === 'string') : [];
   const grp = g => Object.hasOwn(L.GROUPS, g ?? '') ? g : '';
-  const filt = f => ({ match: f?.match === 'any' ? 'any' : 'all', groups: Object.fromEntries(Object.entries(f?.groups || {}).filter(([k]) => L.filterDef(key(k))).map(([k, g]) => [key(k), { inc: strs(g?.inc).map(v => k === 'priority' ? L.bulbValue(v) : v), exc: strs(g?.exc).map(v => k === 'priority' ? L.bulbValue(v) : v), mode: g?.mode === 'all' ? 'all' : 'any' }])) });
+  const score = g => s.v >= 7 && g?.mode in L.SCORE_MODES ? { inc: strs(g.inc).filter(v => /^([1-5]|none)$/.test(v)), exc: [], mode: g.mode } : L.oldScore(strs(g?.inc));
+  const filt = f => ({ match: f?.match === 'any' ? 'any' : 'all', groups: Object.fromEntries(Object.entries(f?.groups || {}).filter(([k]) => L.filterDef(key(k))).map(([k, g]) => [key(k), k === 'score' ? score(g) : { inc: strs(g?.inc).map(v => k === 'priority' ? L.bulbValue(v) : v), exc: strs(g?.exc).map(v => k === 'priority' ? L.bulbValue(v) : v), mode: g?.mode === 'all' ? 'all' : 'any' }])) });
   const sort = (r, dflt) => Array.isArray(r) ? r.filter(x => L.sortDef(key(x?.key))).map(x => ({ key: key(x.key), dir: x.dir === 'asc' ? 'asc' : 'desc' })) : dflt;
   const mine = (Array.isArray(s.custom) ? s.custom : []).filter(c => /^c[a-z\d]+$/.test(c?.id) && Object.hasOwn(TABS, c.base) && str(c.name, 24).trim()).map(c => ({ id: c.id, name: str(c.name, 24).trim(), base: c.base }));
   const isTab = k => Object.hasOwn(TABS, k ?? '') || mine.some(c => c.id === k);
   const looks = x => ({ layout: x?.layout === 'grid' ? 'grid' : 'rows', showBulbs: x?.showBulbs !== false, showStars: x?.showStars !== false, upcomingTodo: !!x?.upcomingTodo });
   const one = (k, base) => ({ f: filt(s.tabs?.[k]?.f), sort: sort(s.tabs?.[k]?.sort, d.tabs[base].sort), group: grp(s.tabs?.[k]?.group), showHidden: !!s.tabs?.[k]?.showHidden });
-  return { v: 6, offPlatforms: strs(s.offPlatforms), custom: mine, tab: isTab(s.tab) ? s.tab : d.tab, layout: s.layout === 'grid' ? 'grid' : 'rows', upcomingTodo: !!s.upcomingTodo, tone: [1, 2, 3, 4, 5].includes(s.tone) ? s.tone : 0, showBulbs: s.showBulbs !== false, showStars: s.showStars !== false, lastCheck: num(s.lastCheck) || 0, lastBackup: num(s.lastBackup) || 0,
+  return { v: 7, offPlatforms: strs(s.offPlatforms), custom: mine, tab: isTab(s.tab) ? s.tab : d.tab, layout: s.layout === 'grid' ? 'grid' : 'rows', upcomingTodo: !!s.upcomingTodo, tone: [1, 2, 3, 4, 5].includes(s.tone) ? s.tone : 0, showBulbs: s.showBulbs !== false, showStars: s.showStars !== false, lastCheck: num(s.lastCheck) || 0, lastBackup: num(s.lastBackup) || 0,
     filters: keys(s.filters, L.FILTERS, d.filters), sorts: keys(s.sorts, L.SORTS, d.sorts).filter(k => s.v >= 6 || k !== 'from'),
     tabs: Object.fromEntries([...Object.keys(TABS).map(k => [k, one(k, k)]), ...mine.map(c => [c.id, { ...one(c.id, c.base), ...looks(s.tabs?.[c.id]) }])]),
     views: (Array.isArray(s.views) ? s.views : []).filter(v => isTab(v?.tab) && /^[\w-]+$/.test(v.id)).map(v => ({ id: v.id, tab: v.tab, name: str(v.name, 40), f: filt(v.f), sort: sort(v.sort, []), group: grp(v.group) })),
@@ -837,6 +843,11 @@ const A = {
   group(e) { tabSet().group = e.v; redraw(); },
   fold(e) { const k = `${set.tab}:${groupOf(set.tab)}`, o = openGroups(set.tab); set.open[k] = o.includes(e.v) ? o.filter(v => v !== e.v) : [...o, e.v]; saveSet(); renderList(); $(`#list [data-a=fold][data-v="${CSS.escape(e.v)}"]`)?.focus({ preventScroll: true }); },
   foldAll(e) { set.open[`${set.tab}:${groupOf(set.tab)}`] = e.v ? L.groupItems(visible(), groupOf(set.tab)).map(g => g[0]) : []; saveSet(); renderList(); $('#list [data-a=foldAll]')?.focus({ preventScroll: true }); },
+  score(e) { // tap the number again to clear it
+    const f = tabSet().f, g = f.groups.score ??= { inc: [], exc: [], mode: 'up' }, on = g.inc.includes(e.v), none = e.v === 'none';
+    g.inc = g.inc.filter(v => none ? v !== 'none' : v === 'none'); if (!on) g.inc.push(e.v); if (!(g.mode in L.SCORE_MODES)) g.mode = 'up'; redraw();
+  },
+  scoreMode(e) { tabSet().f.groups.score.mode = e.v; redraw(); },
   sub(e) { sheet.sub.has(e.v) ? sheet.sub.delete(e.v) : sheet.sub.add(e.v); renderSheet(); },
   match(e) { tabSet().f.match = e.v; redraw(); },
   clear() { tabSet().f = L.newFilter(); redraw(); }, clearF() { tabSet().f = L.newFilter(); redraw(); },

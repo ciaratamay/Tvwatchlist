@@ -149,6 +149,7 @@ li.hid{opacity:.5}
 .subh{display:flex;align-items:center;gap:10px;width:100%;min-height:48px;padding:0 12px;border:1px solid var(--line);border-radius:6px;font-weight:650}.subh .soft{margin-left:auto;font-weight:400}
 .subb{display:grid;gap:8px;padding:4px 0 0 12px;border-left:3px solid var(--line)}.subb:has(.link){justify-items:start}
 .subset{padding-left:30px}.subset:empty{display:none}
+.chip.num{min-width:46px;justify-content:center;font-weight:650}.chip:disabled{opacity:.5}
 .face1{font-size:24px}
 .season{border-top:1px solid var(--line)}
 .season .hd{display:flex;align-items:center;gap:10px;min-height:50px}
