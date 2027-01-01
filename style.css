@@ -124,7 +124,11 @@ dialog::backdrop{background:rgb(10 14 32/.6)}
 .rate button.b svg{width:27px;height:27px;stroke-width:1.5}
 .rate button.b.on svg,.bulbs svg{fill:var(--c0);color:var(--bulb)}
 .bulbs{display:inline-flex}.bulbs svg{width:16px;height:16px}
-.face{display:flex;align-items:center;flex-wrap:wrap}.flip{color:var(--act)}
+.face{display:flex;align-items:center;flex-wrap:wrap}.bulbrow{display:inline-flex;margin-left:-7px}.f .bulbrow{margin-left:-7px}.bulbrow .b{width:42px;height:42px;display:grid;place-items:center;color:var(--soft)}.bulbrow svg.i{width:27px;height:27px;stroke-width:1.5}.bulbrow .on svg{fill:var(--c0);color:var(--bulb)}
+.tiny{opacity:.75}.tiny .bulbs svg.i{width:12px;height:12px}.tagline .bulbs{gap:0}
+.held{min-height:44px;padding:0 8px;border-radius:6px;display:inline-flex;align-items:center}.held,.bulbrow{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:manipulation}
+.parts{display:flex;margin-top:10px;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--card)}.parts button{flex:1 1 auto;white-space:nowrap;min-height:44px;text-align:center;padding:0 4px;font-size:.9375rem}.parts button+button{border-left:1px solid var(--line)}
+.parts [aria-pressed=true]{background:var(--act);color:var(--on-act);font-weight:650}.parts .n{opacity:.75;font-size:.84em}
 .more .rate{margin-left:-7px}.rows .rate strong{display:none}
 .info .rate button.b{width:34px}.info .rate button.h{width:17px;font-size:28px}.info .rate button.h span{width:34px}.info .rate button.h.r span{left:-17px}
 .rec{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.grid .bulbs{justify-self:start}

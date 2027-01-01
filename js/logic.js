@@ -33,8 +33,8 @@ export function syncRecs(m, now = Date.now()) {
 }
 // The show's own bulbs. With one recommender those are their bulbs too; with several, each person's are set separately.
 export function setBulbs(m, n) { m.bulbs = n; if (m.recs?.length === 1) m.recs[0].bulbs = n; }
-// Which row a show that's been started is showing. Follows the arrow once it's been used.
-export const faceOf = m => m.status === 'todo' && !m.rating ? 'bulbs' : m.face || (m.bulbs && !m.rating ? 'bulbs' : 'stars');
+// Bulbs until there's a star rating, then stars.
+export const faceOf = m => m.rating ? 'stars' : 'bulbs';
 
 /* ---------- derived facts about one show ---------- */
 export function derive(show, mine, today) {

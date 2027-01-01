@@ -3,7 +3,7 @@ import * as DB from './db.js';
 import * as TV from './tvmaze.js';
 import * as ST from './tmdb.js';
 
-const VERSION = '2027-01-01 v5'; // must match version.txt: when that file changes, open apps update themselves
+const VERSION = '2027-01-01 v6'; // must match version.txt: when that file changes, open apps update themselves
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const icon = n => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
@@ -159,6 +159,8 @@ function inTab(it, id) {
   const s = it.mine.status, live = s === 'watching' || s === 'watched';
   if (tab === 'new') return live && it.d.unwatched.length > 0;
   if (tab === 'upcoming') return (live || (s === 'todo' && (look(id).upcomingTodo || it.mine.pinned))) && isComing(it);
+  const part = set.tabs[id].part;
+  if (tab === 'todo' && part) return s === part;
   return tab === 'all' || s === 'todo' || !!it.mine.rewatch; // a rewatch stays on its own list as well
 }
 const tabFilters = tab => set.filters.filter(k => !(kind(tab) === 'todo' && k === 'status'));
@@ -189,20 +191,20 @@ const poster = it => { const p = posterOf(it); return p ? `<img class="poster" s
 const stars = r => r ? `<span class="stars" role="img" aria-label="${r} out of 5 stars">★★★★★<i style="width:${r * 20}%">★★★★★</i></span>` : '';
 const bulbs = n => n ? `<span class="bulbs" role="img" aria-label="${L.BULBS[n]}">${icon('bulb').repeat(n)}</span>` : '';
 // Lists show bulbs or stars as the arrow on each show says, within what "Show in lists" allows.
-const canFlip = m => m.status !== 'todo' || !!m.rating;
-const listFace = m => { const f = L.faceOf(m), b = look().showBulbs, s = look().showStars; return b && s ? f : b ? 'bulbs' : s && canFlip(m) ? 'stars' : ''; };
+const listFace = m => { const b = look().showBulbs, s = look().showStars; return b && s ? L.faceOf(m) : b ? 'bulbs' : s ? 'stars' : ''; };
+let rating = null; // the show whose bulbs were just tapped, so its stars are out ready to rate
 const seenOnTodo = it => kind(set.tab) === 'todo' && L.seenBefore(it);
 const marks = (m, face = listFace(m)) => ({ bulbs: bulbs(m.bulbs), stars: stars(m.rating) })[face] || '';
 // Tapping the number already chosen clears it. Bulbs and stars are separate: neither ever changes the other.
 const bulbPick = (n, a, attrs = '') => `<div class="rate"><div class="set" role="group" aria-label="Lightbulbs">${[1, 2, 3, 4, 5].map(v => `<button type="button" class="b ${n >= v ? 'on' : ''}" data-a="${a}" data-v="${v}" ${attrs} aria-label="${L.BULBS[v]}" aria-pressed="${n === v}">${icon('bulb')}</button>`).join('')}</div></div>`;
 const starPick = (n, a, attrs = '') => `<div class="rate"><div class="set" role="group" aria-label="Stars">${Array.from({ length: 10 }, (_, i) => { const v = (i + 1) / 2; return `<button type="button" class="h ${i % 2 ? 'r' : ''} ${n >= v ? 'on' : ''}" data-a="${a}" data-v="${v}" ${attrs} aria-label="${v} out of 5" aria-pressed="${n === v}"><span>★</span></button>`; }).join('')}</div>${n ? `<strong>${n}</strong>` : ''}</div>`;
-const flip = (face, a, attrs) => `<button type="button" class="icon flip" data-a="${a}" data-v="${face === 'bulbs' ? 'stars' : 'bulbs'}" ${attrs} aria-label="${face === 'bulbs' ? 'Hide lightbulbs, show stars' : 'Hide stars, show lightbulbs'}">${icon(face === 'bulbs' ? 'down' : 'up')}</button>`;
-// One row that holds the bulbs or the stars, with an arrow to swap which you see. a = [bulbs, stars, arrow] actions.
-const facePick = (face, m, a, attrs = '', arrow = true) => `<div class="face">${face === 'bulbs' ? bulbPick(m.bulbs || 0, a[0], attrs) : starPick(m.rating || 0, a[1], attrs)}${arrow ? flip(face, a[2], attrs) : ''}</div>`;
-const rowFace = it => { // on To watch, a show you've seen has its stars there instead of bulbs
-  const stars = seenOnTodo(it) && look().showStars, f = stars ? 'stars' : listFace(it.mine);
-  return f ? `<div class="more">${facePick(f, it.mine, ['rowBulbs', 'rowStars', 'rowFlip'], `data-id="${esc(it.id)}"`, !stars && look().showBulbs && look().showStars && canFlip(it.mine))}</div>` : '';
+const bulbRow = (n, attrs, label) => `<button type="button" class="bulbrow" ${attrs} aria-label="${L.BULBS[n || 'none']}. ${label}">${[1, 2, 3, 4, 5].map(v => `<span class="b ${n >= v ? 'on' : ''}">${icon('bulb')}</span>`).join('')}</button>`;
+const rowFace = it => { // tap the bulbs to bring out the stars
+  const m = it.mine, f = rating === it.id ? 'stars' : listFace(m), id = `data-id="${esc(it.id)}"`;
+  return f ? `<div class="more">${f === 'bulbs' ? bulbRow(m.bulbs, `data-a="toStars" ${id}`, 'Tap to rate with stars') : starPick(m.rating || 0, 'rowStars', id)}</div>` : '';
 };
+// Once a show has stars, its bulbs are a small note beside who recommended it.
+const smallBulbs = m => m.rating && m.bulbs && look().showBulbs && look().showStars ? `<span class="tiny">${bulbs(m.bulbs)}</span>` : '';
 const again = (text = 'Watched before') => `<span class="again">${icon('again')}${text}</span>`;
 const toggle = (now, v) => now === Number(v) ? 0 : Number(v);
 const colour = n => `var(--c${(n | 0) % 6})`;
@@ -210,7 +212,7 @@ const tagDots = m => m.tags.map(id => tags.find(t => t.id === id)).filter(Boolea
 const withIcon = n => `<span class="who"><span aria-hidden="true">${esc(iconOf(n))}</span>${esc(n)}</span>`;
 const shownOn = it => L.servicesOf(it).filter(n => !set.offPlatforms.includes(n));
 const onText = it => { const l = shownOn(it); return l.length ? `<span class="on">${esc(l.slice(0, 2).join(', '))}${l.length > 2 ? ` and ${l.length - 2} more` : ''}</span>` : ''; };
-const fromText = m => m.from?.length ? `<span>From ${m.from.map(withIcon).join(' ')}</span>` : '';
+const fromText = m => m.from?.length ? `<span>From ${m.from.map(withIcon).join(' ')}${smallBulbs(m)}</span>` : '';
 const title = s => `<span class="name">${esc(s.name)}${s.year ? ` <span class="yr">${s.year}</span>` : ''}</span>`;
 const btn = (a, label, cls = '', attrs = '') => `<button type="button" class="btn ${cls}" data-a="${a}" ${attrs}>${label}</button>`;
 const openBtn = (it, inner) => `<button type="button" class="open" data-a="show" data-id="${esc(it.id)}">${poster(it)}<span class="info">${inner}</span></button>`;
@@ -266,6 +268,7 @@ function renderTools() {
     ${btn('filters', act.length ? `Filter (${act.length})` : 'Filter')}
     ${kd === 'upcoming' ? '' : btn('sorts', rule ? `Sort: ${esc(rule.dir === 'desc' && L.sortDef(rule.key).flipped || L.sortDef(rule.key).label)}` : 'Sort')}
   </div>
+  <div>${kd === 'todo' ? `<div class="parts" role="group" aria-label="Which shows">${[['', 'Recommended'], ['paused', 'Paused'], ['dropped', 'Dropped']].map(([k, l]) => { const on = (t.part || '') === k, c = [...items.values()].filter(i => (k ? i.mine.status === k : i.mine.status === 'todo' || i.mine.rewatch) && (t.showHidden || !isHidden(i))).length; return `<button type="button" data-a="part" data-v="${k}" aria-pressed="${on}">${l} <span class="n">${c}</span></button>`; }).join('')}</div>` : ''}</div>
   <div>${kd === 'upcoming' ? `<label class="set-row"><input type="checkbox" data-c="upTodo" ${look().upcomingTodo ? 'checked' : ''}>Include To watch shows (${[...items.values()].filter(i => i.mine.status === 'todo' && isComing(i)).length})</label>` : ''}</div>
   ${views.length ? `<div class="chips row" aria-label="Saved views">${views.map(v => `<button type="button" class="chip" data-a="useView" data-id="${v.id}">${esc(v.name)}</button>`).join('')}</div>` : ''}
   ${quick.length && set.filters.includes('tags') ? `<div class="chips row" aria-label="Tags">${quick.map(x => chip('tags', x.id, g)).join('')}</div>` : ''}
@@ -283,7 +286,7 @@ function renderList() {
   const n = kd === 'new' ? `${plural(list.reduce((a, i) => a + i.d.unwatched.length, 0), 'episode')} from ${plural(list.length, 'show')}` : plural(list.length, 'show');
   const head = `<div class="count"><span class="soft">${n}${list.length < total ? ` of ${total}` : ''}${checking || streaming ? `. ${checking || streaming}…` : ''}${hid ? ` <button type="button" class="link small" data-a="toggleHidden">${showing ? `Hide ${hid} again` : `${hid} hidden`}</button>` : ''}</span><span class="acts">
     ${kd === 'all' || kd === 'todo' ? `<button type="button" class="link" data-a="layout">${look().layout === 'rows' ? 'Posters' : 'List'}</button>` : ''}
-    ${kd === 'todo' && list.length > 1 ? '<button type="button" class="link" data-a="pick">Pick for me</button>' : ''}
+    ${kd === 'todo' && !tabSet().part && list.length > 1 ? '<button type="button" class="link" data-a="pick">Pick for me</button>' : ''}
     ${list.length ? '<button type="button" class="link" data-a="export">Export</button>' : ''}</span></div>`;
   if (!total) { el.innerHTML = head + `<div class="empty"><h2>Everything here is hidden</h2>${btn('toggleHidden', 'Show hidden', 'main')}</div>`; return; }
   if (!list.length) { el.innerHTML = head + `<div class="empty"><h2>Nothing matches</h2><p>Your filters are hiding all ${total}.</p>${btn('clear', 'Clear filters', 'main')}</div>`; return; }
@@ -304,6 +307,8 @@ function groupedList(list, tab) {
     groups.map(([v, its]) => { const on = open.includes(v); return `<section class="group"><h2><button type="button" data-a="fold" data-v="${esc(v)}" aria-expanded="${on}">${icon(on ? 'down' : 'right')}<span>${groupName(key, v)}</span><span class="soft n">${its.length}</span></button></h2>${on ? plainList(its, tab) : ''}</section>`; }).join('');
 }
 const emptyState = tab => {
+  const part = kind(tab) === 'todo' && set.tabs[tab].part;
+  if (part) return `<div class="empty" style="margin-top:14px"><h2>Nothing ${part}</h2><p>Press and hold a show to move it to ${L.STATUSES[part]}.</p></div>`;
   const none = !items.size;
   const [h, p, b] = {
     new: none ? ['Add what you’re watching', 'Type its name in the box at the top. Episodes, air dates and the poster fill in, and unwatched episodes land here.', ''] : ['You’re all caught up', 'Episodes show up here on the day they air.', ''],
@@ -348,7 +353,7 @@ function todoRow(it) {
   return `<li class="wrap ${seen ? 'seen' : ''}">${openBtn(it, `${title(s)}${seen ? again() : ''}<span class="tagline">${facts.map(x => `<span>${esc(x)}</span>`).join('')}${onText(it)}${fromText(m)}${tagDots(m)}</span>${m.notes ? `<span class="small note">${esc(m.notes)}</span>` : ''}`)}
     ${rowFace(it)}</li>`;
 }
-const gridList = list => `<ul class="grid">${list.map(it => `<li class="${seenOnTodo(it) ? 'seen' : ''}"><button type="button" data-a="show" data-id="${esc(it.id)}">${poster(it)}${title(it.show)}${seenOnTodo(it) ? again() + marks(it.mine, look().showStars ? 'stars' : listFace(it.mine)) : marks(it.mine)}${kind(set.tab) === 'all' ? `<span class="small soft">${L.STATUSES[it.mine.status]}</span>` : ''}</button></li>`).join('')}</ul>`;
+const gridList = list => `<ul class="grid">${list.map(it => `<li class="${seenOnTodo(it) ? 'seen' : ''}"><button type="button" data-a="show" data-id="${esc(it.id)}">${poster(it)}${title(it.show)}${seenOnTodo(it) ? again() : ''}${marks(it.mine)}${kind(set.tab) === 'all' ? `<span class="small soft">${L.STATUSES[it.mine.status]}</span>` : ''}</button></li>`).join('')}</ul>`;
 
 /* ---------- sheets ---------- */
 let sheet = null;
@@ -393,15 +398,22 @@ function menuSheet(id) {
 let holdTimer, holdAt, held = false;
 const holdId = t => t.closest?.('#list li, #matches li')?.querySelector('[data-id]')?.dataset.id;
 const endHold = () => clearTimeout(holdTimer);
-function hold(id) { endHold(); held = true; navigator.vibrate?.(15); menuSheet(id); }
+const holdBulbs = t => t.closest?.('#sheet [data-hold]')?.dataset.hold;
+const startEdit = key => { sheet.editB = key; renderSheet(); };
+function hold(run) { endHold(); held = true; navigator.vibrate?.(15); run(); }
 document.addEventListener('pointerdown', e => {
-  held = false; endHold(); const id = e.button === 0 && holdId(e.target); if (!id) return;
-  holdAt = [e.clientX, e.clientY]; holdTimer = setTimeout(() => hold(id), 500);
+  held = false; endHold(); if (e.button) return;
+  const id = holdId(e.target), key = holdBulbs(e.target); if (!id && !key) return;
+  holdAt = [e.clientX, e.clientY]; holdTimer = setTimeout(() => hold(() => key ? startEdit(key) : menuSheet(id)), 500);
 });
 document.addEventListener('pointermove', e => { if (holdAt && Math.hypot(e.clientX - holdAt[0], e.clientY - holdAt[1]) > 10) endHold(); });
 for (const ev of ['pointerup', 'pointercancel', 'scroll']) addEventListener(ev, endHold, true);
 addEventListener('click', e => { if (held) { held = false; e.stopPropagation(); e.preventDefault(); } }, true); // lifting your finger isn't a tap
-document.addEventListener('contextmenu', e => { const id = holdId(e.target); if (!id) return; e.preventDefault(); if (!held) { menuSheet(id); endHold(); } }); // right-click, or the keyboard menu key
+document.addEventListener('contextmenu', e => { const id = holdId(e.target), key = holdBulbs(e.target); if (!id && !key) return; e.preventDefault(); if (!held) { endHold(); key ? startEdit(key) : menuSheet(id); } }); // right-click, or the keyboard menu key
+
+/* On a show's page, press and hold a bulb count to change it. */
+const editBulbs = (n, key) => `<div class="face">${bulbPick(n, 'setBulbs', `data-k="${esc(key)}"`)}<button type="button" class="link small" data-a="bulbsDone">Done</button></div>`;
+const heldBulbs = (sh, n, key, label) => `<div class="rec"><span>${label}</span>${sh.editB === key ? editBulbs(n, key) : `<button type="button" class="held" data-a="holdHint" data-hold="${esc(key)}" aria-label="${L.BULBS[n || 'none']}. Press and hold to change">${n ? bulbs(n) : '<span class="small soft">No bulbs</span>'}</button>`}</div>`;
 
 /* one show */
 function showSheet(id) {
@@ -427,11 +439,11 @@ function showSheet(id) {
       <div class="f"><span class="lab">Streaming in Ireland</span>${m.service.trim() ? `<p>${esc(L.servicesOf(it).join(', '))} <span class="small soft">(you set this)</span></p>` : s.stream?.list.length ? `<p>${esc(s.stream.list.join(', '))}</p>` : `<p class="soft">${s.stream?.id ? 'Not on any subscription or free service right now.' : s.stream ? 'TMDB doesn’t have this show. You can fill in “Where I watch it” below.' : tmdbKey ? 'Not checked yet.' : 'Add a TMDB key in Settings to see this.'}</p>`}${s.stream?.link ? `<p class="small soft"><a href="${esc(s.stream.link)}" target="_blank" rel="noopener" style="color:inherit">All options, including rent and buy</a>. Data from JustWatch.</p>` : ''}</div>
       <div class="f"><span class="lab">List</span><div class="seg">${Object.entries(L.STATUSES).map(([k, v]) => `<button type="button" class="chip ${m.status === k ? 'inc' : ''}" data-a="status" data-v="${k}" aria-pressed="${m.status === k}">${v}</button>`).join('')}</div></div>
       <div>${canRewatch(it) ? `<label class="set-row" style="margin:-10px 0 14px"><input type="checkbox" data-c="rewatch" ${m.rewatch ? 'checked' : ''}>On my To watch list for a rewatch</label>` : ''}</div>
-      <div class="f"><span class="lab">${L.faceOf(m) === 'bulbs' ? 'How good a match' : 'My rating'}</span>${facePick(L.faceOf(m), m, ['bulb', 'rate', 'flip'], '', canFlip(m))}</div>
+      <div class="f">${m.rating || this.starring ? `<span class="lab">My rating</span>${starPick(m.rating, 'rate')}${m.rating ? '' : '<button type="button" class="link small" data-a="noStars">Back to bulbs</button>'}` : `<span class="lab">How good a match</span>${this.editB === 'main' ? editBulbs(m.bulbs, 'main') : `${bulbRow(m.bulbs, 'data-a="toStars" data-hold="main"', 'Tap to rate with stars. Press and hold to change')}<p class="small soft">Tap to rate it with stars. Press and hold to change the bulbs.</p>`}`}</div>
       <div class="f"><span class="lab">Tags</span>${tags.length ? `<div class="chips">${tags.map(t => `<button type="button" class="chip ${m.tags.includes(t.id) ? 'inc' : ''}" data-a="tag" data-v="${t.id}" aria-pressed="${m.tags.includes(t.id)}"><i class="dot" style="background:${colour(t.colour)}"></i>${esc(t.name)}</button>`).join('')}</div>` : ''}
         <form class="hstack" data-f="newTag"><input type="text" id="newTag" name="name" maxlength="40" placeholder="New tag" aria-label="New tag" autocomplete="off" data-reset="1"><button class="btn">Add tag</button></form></div>
       <div class="f"><label for="who-show">Recommended by</label>${peoplePick('show', 'Recommended by')}
-        <div>${(m.recs || []).length > 1 || (m.recs || []).some(r => r.bulbs !== m.bulbs) ? m.recs.map(r => `<div class="rec"><span>${withIcon(r.who)} gave it</span>${bulbPick(r.bulbs, 'recBulbs', `data-k="${esc(r.who)}"`)}</div>`).join('') : ''}</div></div>
+        <div>${(m.recs || []).length > 1 || (m.recs || []).some(r => r.bulbs !== m.bulbs) ? m.recs.map(r => heldBulbs(this, r.bulbs, 'who:' + r.who, `${withIcon(r.who)} gave it`)).join('') : ''}${m.rating ? heldBulbs(this, m.bulbs, 'main', 'Bulbs') : ''}</div></div>
       <div class="f"><label for="notes">Personal note</label><textarea id="notes" rows="5" data-c="notes">${esc(m.notes)}</textarea></div>
       <div class="two"><div class="f"><label for="service">Where I watch it, if different</label><input type="text" id="service" list="services" data-c="service" value="${esc(m.service)}" autocomplete="off"><datalist id="services">${platforms().map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>
       <div class="f"><label for="lastSet">Last watched</label><input type="date" id="lastSet" max="${today}" data-c="lastSet" value="${d.lastWatched ? L.isoDate(new Date(d.lastWatched)) : ''}"></div></div>
@@ -497,13 +509,12 @@ function renderMatches() {
     ${found.map(({ s, i, have }) => have ? savedRow(have) : `<li><button type="button" class="open" data-a="choose" data-v="${i}">${poster({ show: s })}<span class="info">${title(s)}<span class="small soft">${esc([s.network, s.genres.slice(0, 2).join(', ')].filter(Boolean).join(', '))}</span></span><span class="plus">${icon('plus')}</span></button></li>`).join('')}
     ${f.busy || f.list ? '' : `<li><button type="button" class="open" data-a="choose" data-v="-1"><span class="info"><span class="name">Add “${esc(f.name)}” by name only</span><span class="small soft">For shows that aren’t listed. You can fill in the details yourself.</span></span></button></li>`}</ul></div>`);
 }
-const addFace = s => s.status === 'todo' ? 'bulbs' : s.face || (s.status === 'watched' ? 'stars' : 'bulbs');
 function confirmSheet(show, note) {
   openSheet({ kind: 'confirm', show, note: note || '', from: [], status: '', bulbs: 0, rating: 0, view() {
     const s = this.show, st = this.status;
     return ['Add this show?', `<div class="hero">${poster({ show: s })}<div class="info" style="align-content:start">${title(s)}${[s.network, s.genres.join(', ')].filter(Boolean).map(x => `<span class="small">${esc(x)}</span>`).join('')}${s.summary ? `<span class="small soft note" style="-webkit-line-clamp:4">${esc(s.summary)}</span>` : ''}</div></div>
       <div class="f"><span class="lab">Add to</span><div class="picks">${['todo', 'watching', 'watched'].map(k => `<button type="button" class="btn ${st === k ? 'main' : ''}" data-a="addTo" data-v="${k}" aria-pressed="${st === k}">${L.STATUSES[k]}</button>`).join('')}</div></div>
-      <div>${st ? `<div class="f"><span class="lab">${addFace(this) === 'bulbs' ? 'How good a match' : 'My rating'} (optional)</span>${facePick(addFace(this), this, ['addBulbs', 'addStars', 'addFlip'], '', st !== 'todo')}</div>` : ''}</div>
+      <div>${st ? `<div class="f"><span class="lab">How good a match (optional)</span>${bulbPick(this.bulbs, 'addBulbs')}</div>` : ''}${st && st !== 'todo' ? `<div class="f"><span class="lab">My rating (optional)</span>${starPick(this.rating, 'addStars')}</div>` : ''}</div>
       <div class="f"><label for="who-all">Recommended by (optional)</label>${peoplePick('all', 'Recommended by')}</div>
       <div class="f" style="margin:0"><label for="aNote">Personal note (optional)</label><textarea id="aNote" rows="2" data-i="note">${esc(this.note)}</textarea></div>`, btn('close', 'Cancel', 'left') + btn('confirmAdd', st ? `Add to ${L.STATUSES[st]}` : 'Choose a list', 'main', st ? '' : 'disabled')];
   } });
@@ -544,10 +555,9 @@ function pasteView(s) {
     <ul class="rows" style="margin-bottom:20px">${s.rows.map((r, i) => { const m = r.results?.[r.pick]; return `<li class="wrap"><input type="checkbox" data-c="pOn" data-v="${i}" ${r.on ? 'checked' : ''} ${r.have ? 'disabled' : ''} aria-label="Add ${esc(r.title)}">${poster({ show: m || { name: r.title } })}<span class="info">
       <span class="hstack"><input type="text" id="pt${i}" data-c="pTitle" data-v="${i}" value="${esc(r.title)}" aria-label="Title to look up"></span>
       ${r.state === 'wait' ? '<span class="small soft">Looking up…</span>' : r.state === 'fail' ? '<span class="small bad">Couldn’t reach TVmaze. It’ll be added by name only.</span>' : r.results.length ? `<select id="ps${i}" data-c="pPick" data-v="${i}" aria-label="Match for ${esc(r.title)}">${r.results.map((x, j) => `<option value="${j}" ${j === r.pick ? 'selected' : ''}>${esc(x.name)}${x.year ? ` (${x.year})` : ''}${x.network ? `, ${esc(x.network)}` : ''}</option>`).join('')}<option value="-1" ${r.pick < 0 ? 'selected' : ''}>None of these, add by name only</option></select>` : '<span class="small">Not on TVmaze. It’ll be added by name only.</span>'}
-      ${r.have ? `<span class="small">Already in ${L.STATUSES[r.have]}. Who recommended it, their bulbs and the note will be added to it.</span>` : ''}<label class="small" for="who-${i}">Recommended by</label>${peoplePick(i, `Who recommended ${r.title}`)}${facePick(r.have ? 'bulbs' : rowAddFace(s, r), { bulbs: r.bulbs ?? s.bulbs, rating: r.rating }, ['rowPickBulbs', 'rowPickStars', 'rowPickFlip'], `data-r="${i}"`, !r.have && s.status !== 'todo')}<label class="small" for="pn${i}">Personal note</label><textarea id="pn${i}" rows="3" class="small" data-i="rowNote" data-v="${i}">${esc(r.note)}</textarea></span></li>`; }).join('')}</ul>${opts}`,
+      ${r.have ? `<span class="small">Already in ${L.STATUSES[r.have]}. Who recommended it, their bulbs and the note will be added to it.</span>` : ''}<label class="small" for="who-${i}">Recommended by</label>${peoplePick(i, `Who recommended ${r.title}`)}${bulbPick(r.bulbs ?? s.bulbs, 'rowPickBulbs', `data-r="${i}"`)}${r.have || s.status === 'todo' ? '' : starPick(r.rating || 0, 'rowPickStars', `data-r="${i}"`)}<label class="small" for="pn${i}">Personal note</label><textarea id="pn${i}" rows="3" class="small" data-i="rowNote" data-v="${i}">${esc(r.note)}</textarea></span></li>`; }).join('')}</ul>${opts}`,
     btn('close', 'Cancel', 'left') + btn('pAdd', left ? 'Looking up…' : n || !upd ? `Add ${n} to ${L.STATUSES[s.status]}` : `Update ${plural(upd, 'show')}`, 'main', left || !(n || upd) ? 'disabled' : '')];
 }
-const rowAddFace = (s, r) => addFace({ status: s.status, face: r.face });
 const rowFrom = (s, r) => r.from ?? s.from; // a show follows the whole list until you edit it
 async function lookupRow(s, r) {
   r.state = 'wait'; r.have = null; const mine = r.token = {};
@@ -717,7 +727,7 @@ function readBackup(raw) { // rebuild every field, so a damaged or edited file c
       seasons: (Array.isArray(s.seasons) ? s.seasons : []).filter(x => num(x?.n) != null).map(x => ({ n: x.n, premiere: okDate(x.premiere), count: num(x.count) }))
     }), mine: L.newMine({
       status: L.STATUSES[m.status] ? m.status : 'watching', rating: Math.min(5, Math.max(0, num(m.rating) || 0)), tags: (Array.isArray(m.tags) ? m.tags : []).filter(t => tg.some(x => x.id === t)), from: L.parsePeople((Array.isArray(m.from) ? m.from : []).map(n => str(n, 60)).join(',')), notes: str(m.notes, 20000),
-      bulbs: L.bulbsFrom(m), ...(['bulbs', 'stars'].includes(m.face) ? { face: m.face } : {}),
+      bulbs: L.bulbsFrom(m),
       ...(m.pinned ? { pinned: true } : {}), ...(m.rewatch ? { rewatch: true } : {}), ...(Array.isArray(m.hidden) && m.hidden.length ? { hidden: m.hidden.filter(x => typeof x === 'string' && /^\w+$/.test(x)) } : {}), recs: (Array.isArray(m.recs) ? m.recs : []).filter(r => typeof r?.who === 'string').map(r => ({ who: str(r.who, 60), bulbs: L.bulbsFrom({ bulbs: r.bulbs }), at: num(r.at) || Date.now() })), service: str(m.service, 100), watched: Object.fromEntries(Object.entries(m.watched || {}).filter(([, t]) => num(t) != null)),
       lastSet: okDate(m.lastSet), ownDate: okDate(m.ownDate), addedAt: num(m.addedAt) || Date.now(), ...(okPoster(m.poster) ? { poster: m.poster } : {}), ...(num(m.markAll) != null ? { markAll: m.markAll } : {})
     })
@@ -740,7 +750,7 @@ function mergeSettings(s) { // keep only settings this version understands
   const mine = (Array.isArray(s.custom) ? s.custom : []).filter(c => /^c[a-z\d]+$/.test(c?.id) && Object.hasOwn(TABS, c.base) && str(c.name, 24).trim()).map(c => ({ id: c.id, name: str(c.name, 24).trim(), base: c.base }));
   const isTab = k => Object.hasOwn(TABS, k ?? '') || mine.some(c => c.id === k);
   const looks = x => ({ layout: x?.layout === 'grid' ? 'grid' : 'rows', showBulbs: x?.showBulbs !== false, showStars: x?.showStars !== false, upcomingTodo: !!x?.upcomingTodo });
-  const one = (k, base) => ({ f: filt(s.tabs?.[k]?.f), sort: sort(s.tabs?.[k]?.sort, d.tabs[base].sort), group: grp(s.tabs?.[k]?.group), showHidden: !!s.tabs?.[k]?.showHidden });
+  const one = (k, base) => ({ f: filt(s.tabs?.[k]?.f), sort: sort(s.tabs?.[k]?.sort, d.tabs[base].sort), group: grp(s.tabs?.[k]?.group), showHidden: !!s.tabs?.[k]?.showHidden, ...(['paused', 'dropped'].includes(s.tabs?.[k]?.part) ? { part: s.tabs[k].part } : {}) });
   return { v: 7, offPlatforms: strs(s.offPlatforms), custom: mine, tab: isTab(s.tab) ? s.tab : d.tab, layout: s.layout === 'grid' ? 'grid' : 'rows', upcomingTodo: !!s.upcomingTodo, tone: [1, 2, 3, 4, 5].includes(s.tone) ? s.tone : 0, showBulbs: s.showBulbs !== false, showStars: s.showStars !== false, lastCheck: num(s.lastCheck) || 0, lastBackup: num(s.lastBackup) || 0,
     filters: keys(s.filters, L.FILTERS, d.filters), sorts: keys(s.sorts, L.SORTS, d.sorts).filter(k => s.v >= 6 || k !== 'from'),
     tabs: Object.fromEntries([...Object.keys(TABS).map(k => [k, one(k, k)]), ...mine.map(c => [c.id, { ...one(c.id, c.base), ...looks(s.tabs?.[c.id]) }])]),
@@ -837,16 +847,16 @@ const epsOf = (it, id) => it.show.episodes.filter(e => String(e.id) === id);
 const tabSet = () => set.tabs[set.tab];
 const redraw = () => { saveSet(); renderTools(); renderList(); renderSheet(); };
 const A = {
-  tab(e) { set.tab = e.v; saveSet(); render(); scrollTo(0, 0); },
+  part(e) { tabSet().part = e.v; rating = null; redraw(); scrollTo(0, 0); },
+  tab(e) { set.tab = e.v; rating = null; saveSet(); render(); scrollTo(0, 0); },
   add() { box.focus(); scrollTo(0, 0); }, addClear() { resetAdd(); box.focus(); }, addList: () => reviewList(find.list),
   choose(e) { const s = e.v === '-1' ? blankShow({ name: find.name, year: find.year }) : find.results[e.v]; box.blur(); confirmSheet(s, find.note); },
   confirmAdd() {
     flushWho();
-    const { show, note, from, status, bulbs, rating } = sheet, it = addShow(show, { status, bulbs, ...(status !== 'todo' ? { face: addFace(sheet) } : {}), rating: status === 'todo' ? 0 : rating, from, notes: note.trim() });
+    const { show, note, from, status, bulbs, rating } = sheet, it = addShow(show, { status, bulbs, rating: status === 'todo' ? 0 : rating, from, notes: note.trim() });
     resetAdd(); closeSheet(); fetchNew([it]);
     toast(`${show.name} added to ${L.STATUSES[status]}`, () => { items.delete(it.id); DB.delShow(it.id).catch(failed); render(); });
   },
-  addFlip(e) { sheet.face = e.v; renderSheet(); }, rowPickFlip(e) { sheet.rows[e.r].face = e.v; renderSheet(); },
   addBulbs(e) { sheet.bulbs = toggle(sheet.bulbs, e.v); renderSheet(); }, addStars(e) { sheet.rating = toggle(sheet.rating, e.v); renderSheet(); },
   rowPickBulbs(e) { const r = sheet.rows[e.r]; r.bulbs = toggle(r.bulbs ?? sheet.bulbs, e.v); renderSheet(); },
   rowPickStars(e) { const r = sheet.rows[e.r]; r.rating = toggle(r.rating || 0, e.v); renderSheet();
@@ -859,10 +869,9 @@ const A = {
   tick(e) { const it = items.get(e.id); tick(it, epsOf(it, e.e), true); },
   tickAll(e) { const it = items.get(e.id); tick(it, it.d.unwatched, true); expanded.delete(e.id); },
   expand(e) { expanded.has(e.id) ? expanded.delete(e.id) : expanded.add(e.id); renderList(); },
-  rowBulbs(e) { const it = items.get(e.id), n = toggle(it.mine.bulbs, e.v); act(it, m => L.setBulbs(m, n), `${it.show.name}: ${L.BULBS[n || 'none']}`); refocus('rowBulbs', e); },
-  rowStars(e) { const it = items.get(e.id), n = toggle(it.mine.rating, e.v); act(it, m => { m.rating = n; }, `${it.show.name}: ${n ? `${n} stars` : 'no stars'}`); refocus('rowStars', e); },
+  toStars(e) { if (e.id) { rating = e.id; renderList(); $(`#list [data-a=rowStars][data-id="${CSS.escape(e.id)}"]`)?.focus({ preventScroll: true }); } else { sheet.starring = true; renderSheet(); } },
+  rowStars(e) { rating = null; const it = items.get(e.id), n = toggle(it.mine.rating, e.v); act(it, m => { m.rating = n; }, `${it.show.name}: ${n ? `${n} stars` : 'no stars'}`); refocus('rowStars', e); },
   pin(e) { act(items.get(e.id), m => { m.pinned = !m.pinned; }); $(`#list [data-a=pin][data-id="${CSS.escape(e.id)}"][data-v="${CSS.escape(e.v)}"]`)?.focus({ preventScroll: true }); },
-  rowFlip(e) { act(items.get(e.id), m => { m.face = e.v; }); refocus('rowFlip', { id: e.id }); },
   pick() { const l = visible(), w = l.map(i => 1 + (i.mine.bulbs || 0)); let r = Math.random() * w.reduce((a, b) => a + b, 0); showSheet(l[Math.max(0, w.findIndex(x => (r -= x) < 0))].id); },
   chip(e) {
     const f = tabSet().f, g = f.groups[e.k] ??= { inc: [], exc: [], mode: 'any' };
@@ -891,9 +900,8 @@ const A = {
   // show sheet
   status: e => setStatus(cur(), e.v),
   rate: e => act(cur(), m => { m.rating = toggle(m.rating, e.v); }),
-  bulb: e => act(cur(), m => L.setBulbs(m, toggle(m.bulbs, e.v))),
-  flip: e => act(cur(), m => { m.face = e.v; }),
-  recBulbs: e => act(cur(), m => { const r = m.recs.find(x => x.who === e.k); if (r) r.bulbs = toggle(r.bulbs, e.v); }),
+  noStars() { sheet.starring = false; renderSheet(); }, holdHint: () => toast('Press and hold to change the bulbs'), bulbsDone() { sheet.editB = null; renderSheet(); },
+  setBulbs: e => act(cur(), m => { if (e.k === 'main') L.setBulbs(m, toggle(m.bulbs, e.v)); else { const r = m.recs.find(x => 'who:' + x.who === e.k); if (r) r.bulbs = toggle(r.bulbs, e.v); } }),
   tag: e => act(cur(), m => { m.tags = m.tags.includes(e.v) ? m.tags.filter(t => t !== e.v) : [...m.tags, e.v]; }),
   season(e) { const n = Number(e.v); sheet.open.has(n) ? sheet.open.delete(n) : sheet.open.add(n); renderSheet(); },
   upTo(e) { const it = cur(), i = it.show.episodes.findIndex(x => String(x.id) === e.e), upto = new Set(it.show.episodes.slice(0, i + 1)); tick(it, it.d.unwatched.filter(x => upto.has(x)), true); },
@@ -934,7 +942,7 @@ const A = {
       save(it); noted++;
     }
     // First in your list counts as newest, so "Date added" keeps the pasted order.
-    const added = rows.map((r, i) => addShow(r.results?.[r.pick] || blankShow({ name: r.title, year: r.year }), { status: s.status, bulbs: r.bulbs ?? s.bulbs, rating: s.status === 'todo' ? 0 : r.rating || 0, ...(s.status !== 'todo' ? { face: rowAddFace(s, r) } : {}), tags: [...s.tags], notes: r.note.trim(), from: rowFrom(s, r), addedAt: base + rows.length - i }));
+    const added = rows.map((r, i) => addShow(r.results?.[r.pick] || blankShow({ name: r.title, year: r.year }), { status: s.status, bulbs: r.bulbs ?? s.bulbs, rating: s.status === 'todo' ? 0 : r.rating || 0, tags: [...s.tags], notes: r.note.trim(), from: rowFrom(s, r), addedAt: base + rows.length - i }));
     resetAdd(); closeSheet(); fetchNew(added);
     toast([added.length && `${plural(added.length, 'show')} added`, noted && `${plural(noted, 'show')} you already had updated`].filter(Boolean).join(', ') || 'Nothing to add');
   },
@@ -1059,6 +1067,7 @@ function pickFile(accept, fn) { const f = $('#file'); f.accept = accept; f.value
 $('#file').addEventListener('change', e => { const f = e.target.files[0]; if (f) onFile?.(f); });
 
 document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b && !b.disabled) A[b.dataset.a](b.dataset, b); });
+document.addEventListener('click', e => { if (rating && e.target.closest('li')?.querySelector('[data-id]')?.dataset.id !== rating) { rating = null; renderList(); } }); // tapping elsewhere puts the bulbs back
 document.addEventListener('change', e => { const c = e.target.dataset?.c; if (c) C[c](e.target.dataset, e.target); });
 document.addEventListener('submit', e => { const f = e.target.dataset.f; if (!f) return; e.preventDefault(); const d = Object.fromEntries(new FormData(e.target)); if (f !== 'edit' && f !== 'tmdbKey') e.target.querySelectorAll('input[type=text]').forEach(i => { i.value = ''; }); F[f](d); });
 document.addEventListener('input', e => {
