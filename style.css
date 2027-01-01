@@ -34,7 +34,8 @@ p{margin:0}
 dialog.short{height:fit-content}dialog.short #sheetIn{max-height:92dvh;height:auto}
 .icon{width:44px;height:44px;display:grid;place-items:center;border-radius:8px;flex:none}
 #nav{position:fixed;inset:auto 0 0;background:var(--card);border-top:1px solid var(--line);display:flex;padding-bottom:env(safe-area-inset-bottom);z-index:5}
-#nav button{flex:1;min-height:60px;display:grid;place-items:center;align-content:center;gap:3px;font-size:.8125rem;color:var(--soft);position:relative}
+#nav{overflow-x:auto;scrollbar-width:none}#nav .nm{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 4px}
+#nav button{flex:1 0 76px;min-width:0;max-width:200px;grid-template-columns:minmax(0,1fr);min-height:60px;display:grid;place-items:center;align-content:center;gap:3px;font-size:.8125rem;color:var(--soft);position:relative}
 #nav [aria-current]{color:var(--ink);font-weight:700;box-shadow:inset 0 3px var(--act)}
 .badge{position:absolute;top:6px;left:calc(50% + 8px);background:#b3261e;color:#fff;font-size:.6875rem;font-weight:700;border-radius:9px;min-width:18px;padding:1px 5px;text-align:center}
 main{max-width:1080px;margin:auto;padding:14px 16px}
@@ -131,6 +132,7 @@ dialog::backdrop{background:rgb(10 14 32/.6)}
 .rows>li.pinned{border:2px solid var(--act);background:color-mix(in srgb,var(--act) 12%,var(--card))}
 .maybe .open,.pinned .open{gap:9px}.maybe>.icon,.pinned>.icon{width:34px;margin-left:-8px}.pin{color:var(--soft)}.pinned .pin{color:var(--act)}.pinned .pin svg{fill:currentColor}
 .rows>li.seen{background:color-mix(in srgb,var(--c1) 13%,var(--card));box-shadow:inset 5px 0 var(--c1)}
+li.hid{opacity:.5}
 .again{display:inline-flex;gap:5px;align-items:center;font-size:.84rem;font-weight:650}.again svg.i{width:16px;height:16px}
 .grid .seen .poster{outline:4px solid var(--c1);outline-offset:-4px}
 #list li,#matches li{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}#list img,#matches img{pointer-events:none}
@@ -159,9 +161,9 @@ dialog::backdrop{background:rgb(10 14 32/.6)}
 @media(min-width:800px){
  body{padding-bottom:40px}
  #matches{order:1}
- #nav{position:static;border:0;border-bottom:1px solid var(--line);justify-content:center;padding:0;order:1}
+ #nav{position:static;border:0;border-bottom:1px solid var(--line);justify-content:safe center;padding:0;order:1;flex:none}
  body{display:flex;flex-direction:column} main{width:100%;margin:0 auto;order:2}
- #nav button{flex:0 0 150px;display:flex;justify-content:center;align-items:center;gap:8px;min-height:52px;font-size:1rem}
+ #nav button{flex:0 0 auto;min-width:130px;padding:0 14px;display:flex;justify-content:center;align-items:center;gap:8px;min-height:52px;font-size:1rem}
  .badge{position:static}
  .grid{grid-template-columns:repeat(auto-fill,minmax(136px,1fr))}
  dialog{margin:auto;border-radius:12px;height:min(860px,92dvh)}

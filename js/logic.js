@@ -76,7 +76,14 @@ function upcoming(show, mine, today, future, out) {
   }
   if (mine.ownDate && mine.ownDate > today) dated.push({ date: mine.ownDate, eps: [], own: true });
   dated.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
-  return { dated, undated: mine.ownDate > today ? [] : undated };
+  // Only the season that's on now, or the next one. Anything further off is noise until this one is done.
+  const next = Math.min(...dated.filter(d => !d.own).map(d => d.season));
+  const shown = dated.filter(d => d.own || d.season === next);
+  const here = out.filter(e => e.s === lastOut), newest = out.reduce((m, e) => e.date > m ? e.date : m, '');
+  // Still going, but the rest of its dates aren't out. The 60 days stop a wrong episode count hiding a renewal for good.
+  const ongoing = here.length > 0 && newest >= addDays(today, -60) &&
+    ((seasons.find(s => s.n === lastOut)?.count || 0) > here.length || (show.episodes || []).some(e => e.s === lastOut && !here.includes(e)));
+  return { dated: shown, undated: shown.length || ongoing || !undated.length ? [] : [Math.min(...undated)] };
 }
 
 export function epRange(eps) {
@@ -90,6 +97,9 @@ export function epRange(eps) {
 export const seenBefore = ({ mine: m, d }) => m.status === 'watched' || !!m.rewatch || (d.out.length > 0 && !d.unwatched.length) || (m.status === 'todo' && m.rating > 0);
 const orNone = v => v ? [v] : ['none'];
 export const FILTERS = [
+  { key: 'score', label: 'Rated (stars, or bulbs if there are no stars)', always: true, order: ['5', '4', '3', '2', '1', 'none'],
+    names: { 5: 'Rated 5', 4: 'Rated 4', 3: 'Rated 3', 2: 'Rated 2', 1: 'Rated 1', none: 'Not rated at all' },
+    values: i => { const n = i.mine.rating || i.mine.bulbs; return [n ? String(Math.max(1, Math.floor(n))) : 'none']; } },
   { key: 'tags', label: 'Tags', many: true, values: i => i.mine.tags.length ? i.mine.tags : ['none'] },
   { key: 'from', label: 'Recommended by', many: true, values: i => i.mine.from?.length ? i.mine.from : ['none'] },
   { key: 'status', label: 'List', values: i => [i.mine.status], names: STATUSES },
