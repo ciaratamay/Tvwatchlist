@@ -108,13 +108,6 @@ export function matches(item, f, enabled) {
   }
   return !tests.length || (f.match === 'any' ? tests.some(Boolean) : tests.every(Boolean));
 }
-export function matchesText(item, q, tags = []) {
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) return true;
-  const hay = [item.show.name, item.show.network, item.mine.service, item.mine.notes, ...(item.mine.from || []), ...(item.show.genres || []),
-    ...item.mine.tags.map(t => tags.find(x => x.id === t)?.name)].join(' ').toLowerCase();
-  return words.every(w => hay.includes(w));
-}
 
 /* ---------- sorting ---------- */
 const plainTitle = s => s.toLowerCase().replace(/^(the|an|a)\s+/, '');
@@ -232,6 +225,7 @@ export function parseList(text) {
 }
 
 const norm = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, 'and').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+export const nameHas = (name, text) => { const n = norm(name), words = norm(text).split(' ').filter(Boolean); return words.length > 0 && words.every(w => n.includes(w)); };
 export const sameName = (a, b) => norm(a) === norm(b);
 // Search results arrive best match first; prefer exact title and year over that order.
 export function rankResults(results, title, year) {

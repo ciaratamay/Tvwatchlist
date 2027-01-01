@@ -21,8 +21,7 @@ const defaults = () => ({
   }, views: []
 });
 let set = defaults(), tags = [], items = new Map(), today = L.isoDate(new Date());
-const q = { new: '', upcoming: '', all: '', todo: '' };
-const expanded = new Set(), finding = new Set();
+const expanded = new Set();
 let checking = '', installEvt = null;
 
 /* ---------- saving ---------- */
@@ -129,7 +128,7 @@ function inTab(it, tab) {
 const tabFilters = tab => set.filters.filter(k => !(tab === 'todo' && k === 'status'));
 function visible(tab = set.tab) {
   const t = set.tabs[tab];
-  const list = [...items.values()].filter(i => inTab(i, tab) && L.matches(i, t.f, tabFilters(tab)) && L.matchesText(i, q[tab], tags));
+  const list = [...items.values()].filter(i => inTab(i, tab) && L.matches(i, t.f, tabFilters(tab)));
   return L.sortItems(list, t.sort, set.sorts);
 }
 function upcomingRows(list) {
@@ -188,7 +187,7 @@ function morphNode(o, n) {
 }
 
 /* ---------- main screen ---------- */
-function render() { renderTop(); renderTools(); renderList(); }
+function render() { renderTop(); renderTools(); renderList(); renderMatches(); }
 let soon; const renderSoon = () => { clearTimeout(soon); soon = setTimeout(() => { render(); if (sheet?.live) renderSheet(); }, 120); };
 
 function renderTop() { // the header and its text box are fixed in index.html and never redrawn
@@ -206,9 +205,7 @@ function renderTools() {
   morph($('#tools'), `<div class="tools">
     ${btn('filters', act.length ? `Filter (${act.length})` : 'Filter')}
     ${tab === 'upcoming' ? '' : btn('sorts', rule ? `Sort: ${esc(L.sortDef(rule.key).label)}` : 'Sort')}
-    <button type="button" class="btn find" data-a="find" aria-expanded="${finding.has(tab)}" aria-label="Search your saved shows">${icon('search')}</button>
   </div>
-  <div>${finding.has(tab) ? `<input id="q" type="search" style="margin-top:8px" placeholder="Search saved shows in ${esc(TABS[tab])}" aria-label="Search saved shows in ${esc(TABS[tab])}" value="${esc(q[tab])}" autocomplete="off" spellcheck="false">` : ''}</div>
   ${views.length ? `<div class="chips row" aria-label="Saved views">${views.map(v => `<button type="button" class="chip" data-a="useView" data-id="${v.id}">${esc(v.name)}</button>`).join('')}</div>` : ''}
   ${quick.length && set.filters.includes('tags') ? `<div class="chips row" aria-label="Tags">${quick.map(x => chip('tags', x.id, g)).join('')}</div>` : ''}
   ${others.length ? `<div class="chips row" aria-label="Active filters">${others.map(([k, v, c]) => `<button type="button" class="chip ${c}" data-a="unfilter" data-k="${k}" data-v="${esc(v)}" aria-label="Remove filter ${esc(L.optionName(k, v, tags))}">${esc(L.optionName(k, v, tags))} <span aria-hidden="true">×</span></button>`).join('')}</div>` : ''}`);
@@ -227,7 +224,7 @@ function renderList() {
     ${tab === 'all' || tab === 'todo' ? `<button type="button" class="link" data-a="layout">${set.layout === 'rows' ? 'Posters' : 'List'}</button>` : ''}
     ${tab === 'todo' && list.length > 1 ? '<button type="button" class="link" data-a="pick">Pick for me</button>' : ''}
     ${list.length ? '<button type="button" class="link" data-a="export">Export</button>' : ''}</span></div>`;
-  if (!list.length) { el.innerHTML = head + `<div class="empty"><h2>Nothing matches</h2><p>Your filters or search are hiding all ${total}.</p>${btn('clear', 'Clear filters', 'main')}</div>`; return; }
+  if (!list.length) { el.innerHTML = head + `<div class="empty"><h2>Nothing matches</h2><p>Your filters are hiding all ${total}.</p>${btn('clear', 'Clear filters', 'main')}</div>`; return; }
   el.innerHTML = head + (tab === 'new' ? newList(list) : tab === 'upcoming' ? upcomingList(list) : set.layout === 'grid' ? gridList(list) : `<ul class="rows">${list.map(tab === 'todo' ? todoRow : allRow).join('')}</ul>`);
 }
 const emptyState = tab => {
@@ -352,7 +349,10 @@ function typed(text) {
   const list = L.parseList(text), lines = text.split('\n').filter(l => l.trim()).length;
   if (lines > 1 && list.rows.length > 1) { Object.assign(find, { token: null, busy: false, err: '', results: [], list }); renderMatches(); if (jump) reviewList(list); return; }
   find.list = null;
+  const one = list.rows.length === 1 ? list.rows[0].title : text.trim();
+  find.name = one; // saved shows appear straight away; TVmaze follows when you pause
   if (!text.trim()) { find.token = null; find.results = null; find.err = ''; find.busy = false; renderMatches(); return; }
+  find.busy = true; renderMatches();
   findTimer = setTimeout(runFind, 350);
 }
 async function runFind() {
@@ -369,10 +369,15 @@ async function runFind() {
   if (find.list && find.pasted) { find.pasted = false; reviewList(find.list); }
 }
 function renderMatches() {
-  const f = find, on = f.text.trim() && (f.busy || f.results || f.err);
-  morph($('#matches'), !on ? '' : `<div class="panel"><p class="small soft" role="status">${f.busy ? 'Searching…' : f.err ? `<span class="bad">${esc(f.err)}</span>` : f.list ? 'This looks like a list' : f.results.length ? 'Tap a show to add it' : 'TVmaze has nothing by that name'}</p>
+  const f = find, on = f.text.trim();
+  const saved = on && !f.list ? L.sortItems([...items.values()].filter(i => L.nameHas(i.show.name, f.name)), [], []) : [];
+  const found = (f.results || []).map((s, i) => ({ s, i, have: findTm(s.tvmazeId) })).filter(x => !saved.includes(x.have));
+  const savedRow = it => `<li>${openBtn(it, `${title(it.show)}<span class="small">${it.show.episodes.length ? `${plural(it.show.episodes.length, 'episode')}, ` : ''}<strong>${L.STATUSES[it.mine.status]}</strong></span>`)}</li>`;
+  const status = f.list ? 'This looks like a list' : f.busy ? 'Searching…' : f.err ? `<span class="bad">${esc(f.err)}</span>` : f.results?.length || saved.length ? '' : 'TVmaze has nothing by that name';
+  morph($('#matches'), !on ? '' : `<div class="panel"><p class="small soft" role="status">${status}</p>
     <ul class="rows">${f.list ? `<li><button type="button" class="open" data-a="addList"><span class="info"><span class="name">Add these ${f.list.rows.length} shows</span><span class="small soft">${esc(f.list.rows.map(r => r.title).join(', '))}</span></span></button></li>` : ''}
-    ${(f.results || []).map((s, i) => { const have = findTm(s.tvmazeId); return `<li><button type="button" class="open" ${have ? `data-a="show" data-id="${esc(have.id)}"` : `data-a="choose" data-v="${i}"`}>${poster({ show: s })}<span class="info">${title(s)}<span class="small soft">${esc([s.network, s.genres.slice(0, 2).join(', ')].filter(Boolean).join(', '))}</span>${have ? `<span class="small"><strong>Already in ${L.STATUSES[have.mine.status]}</strong></span>` : ''}</span></button></li>`; }).join('')}
+    ${saved.map(savedRow).join('')}
+    ${found.map(({ s, i, have }) => have ? savedRow(have) : `<li><button type="button" class="open" data-a="choose" data-v="${i}">${poster({ show: s })}<span class="info">${title(s)}<span class="small soft">${esc([s.network, s.genres.slice(0, 2).join(', ')].filter(Boolean).join(', '))}</span></span><span class="plus">${icon('plus')}</span></button></li>`).join('')}
     ${f.busy || f.list ? '' : `<li><button type="button" class="open" data-a="choose" data-v="-1"><span class="info"><span class="name">Add “${esc(f.name)}” by name only</span><span class="small soft">For shows that aren’t listed. You can fill in the details yourself.</span></span></button></li>`}</ul></div>`);
 }
 function confirmSheet(show, note) {
@@ -641,7 +646,8 @@ const A = {
     resetAdd(); closeSheet(); fetchNew([it]);
     toast(`${show.name} added to ${L.STATUSES[e.v]}`, () => { items.delete(it.id); DB.delShow(it.id).catch(failed); render(); });
   },
-  find() { const t = set.tab; if (finding.has(t)) { finding.delete(t); q[t] = ''; } else finding.add(t); renderTools(); renderList(); $('#q')?.focus(); }, settings: () => settingsSheet(), custom: () => settingsSheet(true), filters: filterSheet, sorts: sortSheet, export: exportSheet, close: closeSheet,
+
+  settings: () => settingsSheet(), custom: () => settingsSheet(true), filters: filterSheet, sorts: sortSheet, export: exportSheet, close: closeSheet,
   show: e => showSheet(e.id),
   layout() { set.layout = set.layout === 'rows' ? 'grid' : 'rows'; saveSet(); renderList(); },
   undo() { const u = toastUndo; $('#toast').classList.remove('on'); toastUndo = null; u?.(); },
@@ -658,7 +664,7 @@ const A = {
   unfilter(e) { const g = tabSet().f.groups[e.k]; g.inc = g.inc.filter(v => v !== e.v); g.exc = g.exc.filter(v => v !== e.v); redraw(); },
   mode(e) { const g = tabSet().f.groups[e.k]; g.mode = g.mode === 'all' ? 'any' : 'all'; redraw(); },
   match(e) { tabSet().f.match = e.v; redraw(); },
-  clear() { tabSet().f = L.newFilter(); q[set.tab] = ''; finding.delete(set.tab); redraw(); }, clearF() { tabSet().f = L.newFilter(); redraw(); },
+  clear() { tabSet().f = L.newFilter(); redraw(); }, clearF() { tabSet().f = L.newFilter(); redraw(); },
   useView(e) { const v = set.views.find(x => x.id === e.id); tabSet().f = structuredClone(v.f); tabSet().sort = structuredClone(v.sort); redraw(); toast(`Showing ${v.name}`); },
   delView(e) { set.views = set.views.filter(v => v.id !== e.id); redraw(); },
   sortDir(e) { const r = tabSet().sort.find(x => x.key === e.v); r.dir = r.dir === 'asc' ? 'desc' : 'asc'; redraw(); },
@@ -787,7 +793,6 @@ document.addEventListener('submit', e => { const f = e.target.dataset.f; if (!f)
 document.addEventListener('input', e => {
   const t = e.target;
   if (t === box) typed(box.value);
-  else if (t.id === 'q') { q[set.tab] = t.value; renderList(); }
   else if (t.dataset.i === 'from') { // update rows in place: redrawing here would swallow a click on Add
     sheet.from = t.value;
     sheet.rows?.forEach((r, i) => { if (r.from == null) { const f = document.getElementById(`pf${i}`); if (f) f.value = t.value; } }); pasteButton();
