@@ -20,7 +20,7 @@ const defaults = () => ({
     todo: { f: L.newFilter(), sort: [{ key: 'bulbs', dir: 'desc' }, { key: 'added', dir: 'desc' }] }
   }, views: []
 });
-let set = defaults(), tags = [], items = new Map(), today = L.isoDate(new Date());
+let set = defaults(), tags = [], faces = [],  items = new Map(), today = L.isoDate(new Date());
 const expanded = new Set();
 let checking = '', installEvt = null;
 
@@ -119,10 +119,11 @@ const fetchNew = async list => { for (const it of list) if (!it.show.fetchedAt &
 const blankShow = o => ({ tvmazeId: null, name: '', year: null, endYear: null, poster: null, network: '', status: 'Ended', type: '', genres: [], language: '', runtime: null, score: null, summary: '', url: null, updated: 0, episodes: [], seasons: [], fetchedAt: 0, ...o });
 
 /* ---------- which shows are on each tab ---------- */
+const isComing = it => it.d.upcoming.dated.length > 0 || it.d.upcoming.undated.length > 0;
 function inTab(it, tab) {
   const s = it.mine.status, live = s === 'watching' || s === 'watched';
   if (tab === 'new') return live && it.d.unwatched.length > 0;
-  if (tab === 'upcoming') return (live || (set.upcomingTodo && s === 'todo')) && (it.d.upcoming.dated.length > 0 || it.d.upcoming.undated.length > 0);
+  if (tab === 'upcoming') return (live || (s === 'todo' && (set.upcomingTodo || it.mine.pinned))) && isComing(it);
   return tab === 'all' || s === 'todo';
 }
 const tabFilters = tab => set.filters.filter(k => !(tab === 'todo' && k === 'status'));
@@ -166,7 +167,8 @@ const rowFace = it => { const f = listFace(it.mine); return f ? `<div class="mor
 const toggle = (now, v) => now === Number(v) ? 0 : Number(v);
 const colour = n => `var(--c${(n | 0) % 6})`;
 const tagDots = m => m.tags.map(id => tags.find(t => t.id === id)).filter(Boolean).map(t => `<span><i class="dot" style="background:${colour(t.colour)}"></i>${esc(t.name)}</span>`).join('');
-const fromText = m => m.from?.length ? `<span>From ${esc(m.from.join(', '))}</span>` : '';
+const withIcon = n => `<span class="who"><span aria-hidden="true">${esc(iconOf(n))}</span>${esc(n)}</span>`;
+const fromText = m => m.from?.length ? `<span>From ${m.from.map(withIcon).join(' ')}</span>` : '';
 const title = s => `<span class="name">${esc(s.name)}${s.year ? ` <span class="yr">${s.year}</span>` : ''}</span>`;
 const btn = (a, label, cls = '', attrs = '') => `<button type="button" class="btn ${cls}" data-a="${a}" ${attrs}>${label}</button>`;
 const openBtn = (it, inner) => `<button type="button" class="open" data-a="show" data-id="${esc(it.id)}">${poster(it)}<span class="info">${inner}</span></button>`;
@@ -219,6 +221,7 @@ function renderTools() {
     ${btn('filters', act.length ? `Filter (${act.length})` : 'Filter')}
     ${tab === 'upcoming' ? '' : btn('sorts', rule ? `Sort: ${esc(L.sortDef(rule.key).label)}` : 'Sort')}
   </div>
+  <div>${tab === 'upcoming' ? `<label class="set-row"><input type="checkbox" data-c="upTodo" ${set.upcomingTodo ? 'checked' : ''}>Include To watch shows (${[...items.values()].filter(i => i.mine.status === 'todo' && isComing(i)).length})</label>` : ''}</div>
   ${views.length ? `<div class="chips row" aria-label="Saved views">${views.map(v => `<button type="button" class="chip" data-a="useView" data-id="${v.id}">${esc(v.name)}</button>`).join('')}</div>` : ''}
   ${quick.length && set.filters.includes('tags') ? `<div class="chips row" aria-label="Tags">${quick.map(x => chip('tags', x.id, g)).join('')}</div>` : ''}
   ${others.length ? `<div class="chips row" aria-label="Active filters">${others.map(([k, v, c]) => `<button type="button" class="chip ${c}" data-a="unfilter" data-k="${k}" data-v="${esc(v)}" aria-label="Remove filter ${esc(L.optionName(k, v, tags))}">${esc(L.optionName(k, v, tags))} <span aria-hidden="true">×</span></button>`).join('')}</div>` : ''}`);
@@ -226,7 +229,7 @@ function renderTools() {
 const chip = (k, v, g) => {
   const st = g?.inc.includes(v) ? 'inc' : g?.exc.includes(v) ? 'exc' : '';
   const tag = k === 'tags' && tags.find(t => t.id === v);
-  return `<button type="button" class="chip ${st}" data-a="chip" data-k="${k}" data-v="${esc(v)}" aria-pressed="${st === 'inc'}"${st === 'exc' ? ` aria-label="${esc(L.optionName(k, v, tags))}, hidden"` : ''}>${tag ? `<i class="dot" style="background:${colour(tag.colour)}"></i>` : ''}${esc(L.optionName(k, v, tags))}</button>`;
+  return `<button type="button" class="chip ${st}" data-a="chip" data-k="${k}" data-v="${esc(v)}" aria-pressed="${st === 'inc'}"${st === 'exc' ? ` aria-label="${esc(L.optionName(k, v, tags))}, hidden"` : ''}>${tag ? `<i class="dot" style="background:${colour(tag.colour)}"></i>` : ''}${k === 'from' && v !== 'none' ? withIcon(v) : esc(L.optionName(k, v, tags))}</button>`;
 };
 function renderList() {
   const tab = set.tab, list = visible(), total = [...items.values()].filter(i => inTab(i, tab)).length;
@@ -267,8 +270,10 @@ function whatsOn(r) { return r.own ? 'Date you added' : r.eps?.length ? L.epRang
 function upcomingList(list) {
   return Object.entries(upcomingRows(list)).filter(([, r]) => r.length).map(([h, rows]) => `<section><h2>${h}</h2><ul class="rows">${rows.map(r => {
     const d = r.date && L.parseISO(r.date);
-    return `<li>${d ? `<span class="date"><b>${d.getDate()}</b><span class="small">${h.includes('week') ? d.toLocaleDateString('en-IE', { weekday: 'short' }) : d.toLocaleDateString('en-IE', { month: 'short' })}${d.getFullYear() !== +today.slice(0, 4) && !h.includes('week') ? `<br>${d.getFullYear()}` : ''}</span></span>` : ''}
-      ${openBtn(r.it, `${title(r.it.show)}<span>${esc(whatsOn(r))}</span><span class="tagline">${r.premiere ? '<span class="flag">Season start</span>' : ''}${r.finale ? '<span class="flag fin">Season finale</span>' : ''}${freshNews(r.it) && r.season === r.it.mine.news.season ? '<span class="flag fresh">Date just announced</span>' : ''}${r.then ? `<span>then ${r.then} more to ${fmt(r.until)}</span>` : ''}${r.it.show.network ? `<span>${esc(r.it.show.network)}</span>` : ''}</span>`)}</li>`;
+    const todo = r.it.mine.status === 'todo', pin = todo && r.it.mine.pinned;
+    const row = (it, inner) => !todo ? openBtn(it, inner) : `<button type="button" class="open" data-a="pin" data-id="${esc(it.id)}" data-v="${r.date || r.season}" aria-pressed="${!!pin}" aria-label="${pin ? 'Unpin' : 'Pin'} ${esc(it.show.name)}">${poster(it)}<span class="info">${inner}</span><span class="pin">${icon('pin')}</span></button><button type="button" class="icon" data-a="show" data-id="${esc(it.id)}" aria-label="Open ${esc(it.show.name)}">${icon('right')}</button>`;
+    return `<li class="${pin ? 'pinned' : todo ? 'maybe' : ''}">${d ? `<span class="date"><b>${d.getDate()}</b><span class="small">${h.includes('week') ? d.toLocaleDateString('en-IE', { weekday: 'short' }) : d.toLocaleDateString('en-IE', { month: 'short' })}${d.getFullYear() !== +today.slice(0, 4) && !h.includes('week') ? `<br>${d.getFullYear()}` : ''}</span></span>` : ''}
+      ${row(r.it, `${title(r.it.show)}<span>${esc(whatsOn(r))}</span><span class="tagline">${todo ? '<span><strong>To watch</strong></span>' : ''}${r.premiere ? '<span class="flag">Season start</span>' : ''}${r.finale ? '<span class="flag fin">Season finale</span>' : ''}${freshNews(r.it) && r.season === r.it.mine.news.season ? '<span class="flag fresh">Date just announced</span>' : ''}${r.then ? `<span>then ${r.then} more to ${fmt(r.until)}</span>` : ''}${r.it.show.network ? `<span>${esc(r.it.show.network)}</span>` : ''}</span>`)}</li>`;
   }).join('')}</ul></section>`).join('');
 }
 const progressText = it => { const { out, unwatched, nextAir } = it.d; return !out.length ? '' : it.d.seenCount && unwatched.length ? `${unwatched.length} left` : !unwatched.length && it.mine.status === 'watching' ? (nextAir ? `Caught up, next ${when(nextAir)}` : 'Caught up') : ''; };
@@ -289,6 +294,7 @@ const gridList = list => `<ul class="grid">${list.map(it => `<li><button type="b
 let sheet = null;
 const dlg = $('#sheet');
 function openSheet(s) {
+  if (sheet?.id) flushWho();
   sheet = s; $('#sheetIn').innerHTML = ''; dlg.classList.toggle('short', s.kind === 'confirm');
   if (!dlg.open) dlg.showModal();
   dlg.append($('#toast'));
@@ -296,7 +302,7 @@ function openSheet(s) {
   const af = $('#sheetIn [data-focus]'); if (af) af.focus();
 }
 function closeSheet() { document.activeElement?.blur(); if (dlg.open) dlg.close(); }
-dlg.addEventListener('close', () => { sheet = null; $('#sheetIn').innerHTML = ''; document.body.append($('#toast')); render(); });
+dlg.addEventListener('close', () => { if (sheet?.id) flushWho(); sheet = null; $('#sheetIn').innerHTML = ''; document.body.append($('#toast')); render(); });
 dlg.addEventListener('cancel', () => document.activeElement?.blur());
 let downOnBackdrop = false;
 dlg.addEventListener('pointerdown', e => { downOnBackdrop = e.target === dlg; });
@@ -334,8 +340,8 @@ function showSheet(id) {
       <div class="f"><span class="lab">${L.faceOf(m) === 'bulbs' ? 'How good a match' : 'My rating'}</span>${facePick(L.faceOf(m), m, ['bulb', 'rate', 'flip'], '', canFlip(m))}</div>
       <div class="f"><span class="lab">Tags</span>${tags.length ? `<div class="chips">${tags.map(t => `<button type="button" class="chip ${m.tags.includes(t.id) ? 'inc' : ''}" data-a="tag" data-v="${t.id}" aria-pressed="${m.tags.includes(t.id)}"><i class="dot" style="background:${colour(t.colour)}"></i>${esc(t.name)}</button>`).join('')}</div>` : ''}
         <form class="hstack" data-f="newTag"><input type="text" id="newTag" name="name" maxlength="40" placeholder="New tag" aria-label="New tag" autocomplete="off" data-reset="1"><button class="btn">Add tag</button></form></div>
-      <div class="f"><label for="from">Recommended by</label><input type="text" id="from" list="people" data-c="from" value="${esc((m.from || []).join(', '))}" placeholder="Separate names with commas" autocomplete="off">${peopleList()}
-        <div>${(m.recs || []).length > 1 || (m.recs || []).some(r => r.bulbs !== m.bulbs) ? m.recs.map(r => `<div class="rec"><span>${esc(r.who)} gave it</span>${bulbPick(r.bulbs, 'recBulbs', `data-k="${esc(r.who)}"`)}</div>`).join('') : ''}</div></div>
+      <div class="f"><label for="who-show">Recommended by</label>${peoplePick('show', 'Recommended by')}
+        <div>${(m.recs || []).length > 1 || (m.recs || []).some(r => r.bulbs !== m.bulbs) ? m.recs.map(r => `<div class="rec"><span>${withIcon(r.who)} gave it</span>${bulbPick(r.bulbs, 'recBulbs', `data-k="${esc(r.who)}"`)}</div>`).join('') : ''}</div></div>
       <div class="f"><label for="notes">Personal note</label><textarea id="notes" rows="5" data-c="notes">${esc(m.notes)}</textarea></div>
       <div class="two"><div class="f"><label for="service">Where I watch it</label><input type="text" id="service" list="services" data-c="service" value="${esc(m.service)}" autocomplete="off"><datalist id="services">${[...new Set([...items.values()].map(i => i.mine.service).filter(Boolean))].map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>
       <div class="f"><label for="lastSet">Last watched</label><input type="date" id="lastSet" max="${today}" data-c="lastSet" value="${d.lastWatched ? L.isoDate(new Date(d.lastWatched)) : ''}"></div></div>
@@ -403,17 +409,17 @@ function renderMatches() {
 }
 const addFace = s => s.status === 'todo' ? 'bulbs' : s.face || (s.status === 'watched' ? 'stars' : 'bulbs');
 function confirmSheet(show, note) {
-  openSheet({ kind: 'confirm', show, note: note || '', from: '', status: '', bulbs: 0, rating: 0, view() {
+  openSheet({ kind: 'confirm', show, note: note || '', from: [], status: '', bulbs: 0, rating: 0, view() {
     const s = this.show, st = this.status;
     return ['Add this show?', `<div class="hero">${poster({ show: s })}<div class="info" style="align-content:start">${title(s)}${[s.network, s.genres.join(', ')].filter(Boolean).map(x => `<span class="small">${esc(x)}</span>`).join('')}${s.summary ? `<span class="small soft note" style="-webkit-line-clamp:4">${esc(s.summary)}</span>` : ''}</div></div>
       <div class="f"><span class="lab">Add to</span><div class="picks">${['todo', 'watching', 'watched'].map(k => `<button type="button" class="btn ${st === k ? 'main' : ''}" data-a="addTo" data-v="${k}" aria-pressed="${st === k}">${L.STATUSES[k]}</button>`).join('')}</div></div>
       <div>${st ? `<div class="f"><span class="lab">${addFace(this) === 'bulbs' ? 'How good a match' : 'My rating'} (optional)</span>${facePick(addFace(this), this, ['addBulbs', 'addStars', 'addFlip'], '', st !== 'todo')}</div>` : ''}</div>
-      <div class="f"><label for="aFrom">Recommended by (optional)</label><input type="text" id="aFrom" list="people" data-i="from" value="${esc(this.from)}" ${NOFILL}>${peopleList()}</div>
+      <div class="f"><label for="who-all">Recommended by (optional)</label>${peoplePick('all', 'Recommended by')}</div>
       <div class="f" style="margin:0"><label for="aNote">Personal note (optional)</label><textarea id="aNote" rows="2" data-i="note">${esc(this.note)}</textarea></div>`, btn('close', 'Cancel', 'left') + btn('confirmAdd', st ? `Add to ${L.STATUSES[st]}` : 'Choose a list', 'main', st ? '' : 'disabled')];
   } });
 }
 function reviewList(list) {
-  const s = { kind: 'review', status: 'todo', from: '', tags: [], bulbs: 0, skipped: list.skipped, rows: list.rows.map(x => ({ ...x, state: 'wait', on: true, results: null, pick: -1 })), view() { return pasteView(this); } };
+  const s = { kind: 'review', status: 'todo', from: [], tags: [], bulbs: 0, skipped: list.skipped, rows: list.rows.map(x => ({ ...x, state: 'wait', on: true, results: null, pick: -1 })), view() { return pasteView(this); } };
   box.blur(); openSheet(s);
   (async () => { for (const x of s.rows) { if (sheet !== s) return; await lookupRow(s, x); } })();
 }
@@ -440,15 +446,15 @@ async function doSearch(s) {
 function pasteView(s) {
   const opts = `
     <div class="f"><span class="lab">Tags for all of them</span><div class="chips">${tags.map(t => `<button type="button" class="chip ${s.tags.includes(t.id) ? 'inc' : ''}" data-a="pTag" data-v="${t.id}" aria-pressed="${s.tags.includes(t.id)}">${esc(t.name)}</button>`).join('')}</div><form class="hstack" data-f="pNewTag"><input type="text" id="pNewTag" name="name" maxlength="40" placeholder="New tag" aria-label="New tag" autocomplete="off" data-reset="1"><button class="btn">Add tag</button></form></div>`;
-  const n = s.rows.filter(r => r.on).length, upd = s.rows.filter(r => r.have && (rowFrom(s, r).trim() || r.note.trim())).length, left = s.rows.filter(r => r.state === 'wait').length;
+  const n = s.rows.filter(r => r.on).length, upd = s.rows.filter(r => r.have && (rowFrom(s, r).length || r.note.trim())).length, left = s.rows.filter(r => r.state === 'wait').length;
   return [`Add ${plural(s.rows.length, 'show')}?`, `<p class="soft" style="margin-bottom:12px">${left ? `Looking up ${s.rows.length - left + 1} of ${s.rows.length}…` : 'Change any that matched the wrong show.'}${s.skipped ? ` Skipped ${plural(s.skipped, 'line')} that didn’t look like a title.` : ''}</p>
     <div class="f"><span class="lab">Add to</span>${segStatus(s.status)}</div>
     <div class="f"><span class="lab">How good a match, for all of them</span>${bulbPick(s.bulbs, 'addBulbs')}</div>
-    <div class="f"><label for="pFrom">Who recommended these?</label><input type="text" id="pFrom" list="people" data-i="from" value="${esc(s.from)}" placeholder="Leave empty if nobody did" autocomplete="off">${peopleList()}<span class="small soft">Fills in every show below. Change any that came from someone else.</span></div>
+    <div class="f"><label for="who-all">Who recommended these?</label>${peoplePick('all', 'Who recommended these', 'Leave empty if nobody did')}<span class="small soft">Fills in every show below. Change any that came from someone else.</span></div>
     <ul class="rows" style="margin-bottom:20px">${s.rows.map((r, i) => { const m = r.results?.[r.pick]; return `<li class="wrap"><input type="checkbox" data-c="pOn" data-v="${i}" ${r.on ? 'checked' : ''} ${r.have ? 'disabled' : ''} aria-label="Add ${esc(r.title)}">${poster({ show: m || { name: r.title } })}<span class="info">
       <span class="hstack"><input type="text" id="pt${i}" data-c="pTitle" data-v="${i}" value="${esc(r.title)}" aria-label="Title to look up"></span>
       ${r.state === 'wait' ? '<span class="small soft">Looking up…</span>' : r.state === 'fail' ? '<span class="small bad">Couldn’t reach TVmaze. It’ll be added by name only.</span>' : r.results.length ? `<select id="ps${i}" data-c="pPick" data-v="${i}" aria-label="Match for ${esc(r.title)}">${r.results.map((x, j) => `<option value="${j}" ${j === r.pick ? 'selected' : ''}>${esc(x.name)}${x.year ? ` (${x.year})` : ''}${x.network ? `, ${esc(x.network)}` : ''}</option>`).join('')}<option value="-1" ${r.pick < 0 ? 'selected' : ''}>None of these, add by name only</option></select>` : '<span class="small">Not on TVmaze. It’ll be added by name only.</span>'}
-      ${r.have ? `<span class="small">Already in ${L.STATUSES[r.have]}. Who recommended it, their bulbs and the note will be added to it.</span>` : ''}<span class="hstack small"><label for="pf${i}">From</label><input type="text" id="pf${i}" list="people" data-i="rowFrom" data-v="${i}" value="${esc(rowFrom(s, r))}" aria-label="Who recommended ${esc(r.title)}" autocomplete="off"></span>${facePick(r.have ? 'bulbs' : rowAddFace(s, r), { bulbs: r.bulbs ?? s.bulbs, rating: r.rating }, ['rowPickBulbs', 'rowPickStars', 'rowPickFlip'], `data-r="${i}"`, !r.have && s.status !== 'todo')}<label class="small" for="pn${i}">Personal note</label><textarea id="pn${i}" rows="3" class="small" data-i="rowNote" data-v="${i}">${esc(r.note)}</textarea></span></li>`; }).join('')}</ul>${opts}`,
+      ${r.have ? `<span class="small">Already in ${L.STATUSES[r.have]}. Who recommended it, their bulbs and the note will be added to it.</span>` : ''}<label class="small" for="who-${i}">Recommended by</label>${peoplePick(i, `Who recommended ${r.title}`)}${facePick(r.have ? 'bulbs' : rowAddFace(s, r), { bulbs: r.bulbs ?? s.bulbs, rating: r.rating }, ['rowPickBulbs', 'rowPickStars', 'rowPickFlip'], `data-r="${i}"`, !r.have && s.status !== 'todo')}<label class="small" for="pn${i}">Personal note</label><textarea id="pn${i}" rows="3" class="small" data-i="rowNote" data-v="${i}">${esc(r.note)}</textarea></span></li>`; }).join('')}</ul>${opts}`,
     btn('close', 'Cancel', 'left') + btn('pAdd', left ? 'Looking up…' : n || !upd ? `Add ${n} to ${L.STATUSES[s.status]}` : `Update ${plural(upd, 'show')}`, 'main', left || !(n || upd) ? 'disabled' : '')];
 }
 const rowAddFace = (s, r) => addFace({ status: s.status, face: r.face });
@@ -539,12 +545,11 @@ function settingsSheet(jump) {
       <h3>Backup</h3><p class="soft">${ago == null ? 'No backup made yet.' : `Last backup ${ago ? plural(ago, 'day') + ' ago' : 'today'}.`} Everything is stored only on this device, so keep a copy somewhere else.</p>
       <div class="chips" style="margin-top:10px">${btn('backup', 'Back up', 'main')}${btn('restore', 'Restore')}${this.undo ? btn('undoRestore', 'Undo last restore') : ''}</div>
       <h3>Air dates</h3><p class="soft">${set.lastCheck ? `Last checked ${when(L.isoDate(new Date(set.lastCheck)))}.` : 'Not checked yet.'} Dates are checked when you open the app.</p><div style="margin-top:10px">${btn('check', 'Update every show')}</div>
-      <label class="set-row" style="margin-top:8px"><input type="checkbox" data-c="upTodo" ${set.upcomingTodo ? 'checked' : ''}>Include To watch shows in Upcoming</label>
       <h3 id="custom">Filters to show</h3>${L.FILTERS.map(f => `<label class="set-row"><input type="checkbox" data-c="useFilter" data-v="${f.key}" ${set.filters.includes(f.key) ? 'checked' : ''}>${f.label}</label>`).join('')}
       <h3>Sorts to show</h3>${L.SORTS.map(f => `<label class="set-row"><input type="checkbox" data-c="useSort" data-v="${f.key}" ${set.sorts.includes(f.key) ? 'checked' : ''}>${f.label}</label>`).join('')}
       <h3>Tags</h3>${tags.map(t => `<div class="set-row"><button type="button" class="icon" data-a="tagColour" data-v="${t.id}" aria-label="Change colour of ${esc(t.name)}"><i class="dot" style="width:20px;height:20px;background:${colour(t.colour)}"></i></button><input type="text" id="tn${t.id}" data-c="tagName" data-v="${t.id}" value="${esc(t.name)}" maxlength="40" aria-label="Tag name"><span class="small soft">${all.filter(i => i.mine.tags.includes(t.id)).length}</span><button type="button" class="link small" data-a="tagDel" data-v="${t.id}" aria-label="Delete tag ${esc(t.name)}">Delete</button></div>`).join('')}
       <form class="hstack" data-f="setNewTag" style="margin-top:8px"><input type="text" id="setNewTag" name="name" maxlength="40" placeholder="New tag" aria-label="New tag" autocomplete="off" data-reset="1"><button class="btn">Add tag</button></form>
-      ${people().length ? `<h3>People who recommend shows</h3>${people().map((n, i) => `<div class="set-row"><input type="text" id="pp${i}" data-c="person" data-v="${esc(n)}" value="${esc(n)}" maxlength="60" aria-label="Name"><span class="small soft">${all.filter(x => x.mine.from?.includes(n)).length}</span><button type="button" class="link small" data-a="personDel" data-v="${esc(n)}" aria-label="Remove ${esc(n)}">Remove</button></div>`).join('')}` : ''}
+      ${people().length ? `<h3>People who recommend shows</h3>${people().map((n, i) => `<div class="set-row"><button type="button" class="icon face1" data-a="iconFor" data-k="p${i}" data-v="${esc(n)}" aria-label="Change icon for ${esc(n)}">${esc(iconOf(n))}</button><input type="text" id="pp${i}" data-c="person" data-v="${esc(n)}" value="${esc(n)}" maxlength="60" aria-label="Name"><span class="small soft">${all.filter(x => x.mine.from?.includes(n)).length}</span><button type="button" class="link small" data-a="personDel" data-v="${esc(n)}" aria-label="Remove ${esc(n)}">Remove</button></div>${this.iconAt === `p${i}` ? iconGrid(n) : ''}`).join('')}` : ''}
       <h3>So far</h3><p>${plural(all.filter(i => i.mine.status === 'watched').length, 'show')} finished, ${plural(eps, 'episode')} watched${mins ? `, about ${plural(Math.round(mins / 60), 'hour')}` : ''}${avg ? `. Your average rating is ${avg}` : ''}.</p>
       ${installEvt ? `<h3>Install</h3>${btn('install', 'Install TV watchlist on this device')}` : ''}
       <h3>Credits</h3><p>Show data and posters come from <a href="https://www.tvmaze.com" target="_blank" rel="noopener" style="color:inherit">TVmaze</a>, licensed under <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener" style="color:inherit">CC BY-SA 4.0</a>. Air dates are the original broadcast dates.</p></div>`, DONE];
@@ -585,11 +590,12 @@ function exportCSV(inc) {
   const rows = up ? visible().flatMap(it => [...it.d.upcoming.dated.map(x => [x.date, whatsOn(x), ...row(it)]), ...it.d.upcoming.undated.map(n => ['', `Season ${n}`, ...row(it)])]).sort((a, b) => (a[0] || '9').localeCompare(b[0] || '9')) : visible().map(row);
   return L.toCSV([[...(up ? ['Date', 'What'] : []), ...base, ...extra], ...rows]);
 }
-const snapshot = () => ({ app: 'tv-watchlist', version: 1, made: new Date().toISOString(), shows: [...items.values()].map(({ id, show, mine }) => ({ id, show, mine })), tags, settings: set });
+const snapshot = () => ({ app: 'tv-watchlist', version: 1, made: new Date().toISOString(), shows: [...items.values()].map(({ id, show, mine }) => ({ id, show, mine })), tags, people: faces, settings: set });
 const str = (v, n = 5000) => typeof v === 'string' ? v.slice(0, n) : '';
 const num = v => Number.isFinite(v) ? v : null;
 const okPoster = p => typeof p === 'string' && /^(https:\/\/static\.tvmaze\.com\/|data:image\/(jpeg|png|webp|gif);base64,)/.test(p) ? p : null;
 const okDate = v => L.isDate(v) ? v : null;
+const cleanFaces = a => (Array.isArray(a) ? a : []).filter(f => typeof f?.name === 'string' && f.name.trim()).map(f => ({ name: str(f.name, 60), icon: str(f.icon, 24) }));
 function readBackup(raw) { // rebuild every field, so a damaged or edited file can't break the app
   const b = JSON.parse(raw);
   if (!['tv-watchlist', 'telly'].includes(b?.app) || !Array.isArray(b.shows)) throw new Error('not a backup');
@@ -604,12 +610,13 @@ function readBackup(raw) { // rebuild every field, so a damaged or edited file c
     }), mine: L.newMine({
       status: L.STATUSES[m.status] ? m.status : 'watching', rating: Math.min(5, Math.max(0, num(m.rating) || 0)), tags: (Array.isArray(m.tags) ? m.tags : []).filter(t => tg.some(x => x.id === t)), from: L.parsePeople((Array.isArray(m.from) ? m.from : []).map(n => str(n, 60)).join(',')), notes: str(m.notes, 20000),
       bulbs: L.bulbsFrom(m), ...(['bulbs', 'stars'].includes(m.face) ? { face: m.face } : {}),
-      recs: (Array.isArray(m.recs) ? m.recs : []).filter(r => typeof r?.who === 'string').map(r => ({ who: str(r.who, 60), bulbs: L.bulbsFrom({ bulbs: r.bulbs }), at: num(r.at) || Date.now() })), service: str(m.service, 100), watched: Object.fromEntries(Object.entries(m.watched || {}).filter(([, t]) => num(t) != null)),
+      ...(m.pinned ? { pinned: true } : {}), recs: (Array.isArray(m.recs) ? m.recs : []).filter(r => typeof r?.who === 'string').map(r => ({ who: str(r.who, 60), bulbs: L.bulbsFrom({ bulbs: r.bulbs }), at: num(r.at) || Date.now() })), service: str(m.service, 100), watched: Object.fromEntries(Object.entries(m.watched || {}).filter(([, t]) => num(t) != null)),
       lastSet: okDate(m.lastSet), ownDate: okDate(m.ownDate), addedAt: num(m.addedAt) || Date.now(), ...(okPoster(m.poster) ? { poster: m.poster } : {}), ...(num(m.markAll) != null ? { markAll: m.markAll } : {})
     })
   }));
   for (const x of shows) L.syncRecs(x.mine, x.mine.addedAt);
-  return { shows, tags: tg, settings: b.settings, made: str(b.made, 40) };
+  const ppl = cleanFaces(b.people);
+  return { shows, tags: tg, people: ppl, settings: b.settings, made: str(b.made, 40) };
 }
 function mergeSettings(s) { // keep only settings this version understands
   const d = defaults(); if (!s || typeof s !== 'object') return d;
@@ -620,7 +627,7 @@ function mergeSettings(s) { // keep only settings this version understands
   const strs = a => Array.isArray(a) ? a.filter(v => typeof v === 'string') : [];
   const filt = f => ({ match: f?.match === 'any' ? 'any' : 'all', groups: Object.fromEntries(Object.entries(f?.groups || {}).filter(([k]) => L.filterDef(key(k))).map(([k, g]) => [key(k), { inc: strs(g?.inc).map(v => k === 'priority' ? L.bulbValue(v) : v), exc: strs(g?.exc).map(v => k === 'priority' ? L.bulbValue(v) : v), mode: g?.mode === 'all' ? 'all' : 'any' }])) });
   const sort = (r, dflt) => Array.isArray(r) ? r.filter(x => L.sortDef(key(x?.key))).map(x => ({ key: key(x.key), dir: x.dir === 'asc' ? 'asc' : 'desc' })) : dflt;
-  return { v: 3, tab: TABS[s.tab] ? s.tab : d.tab, layout: s.layout === 'grid' ? 'grid' : 'rows', upcomingTodo: !!s.upcomingTodo, showBulbs: s.showBulbs !== false, showStars: s.showStars !== false, lastCheck: num(s.lastCheck) || 0, lastBackup: num(s.lastBackup) || 0,
+  return { v: 3, tab: TABS[s.tab] ? s.tab : d.tab, layout: s.layout === 'grid' ? 'grid' : 'rows', upcomingTodo: !!s.upcomingTodo, tone: [1, 2, 3, 4, 5].includes(s.tone) ? s.tone : 0, showBulbs: s.showBulbs !== false, showStars: s.showStars !== false, lastCheck: num(s.lastCheck) || 0, lastBackup: num(s.lastBackup) || 0,
     filters: keys(s.filters, L.FILTERS, d.filters), sorts: keys(s.sorts, L.SORTS, d.sorts),
     tabs: Object.fromEntries(Object.keys(TABS).map(k => [k, { f: filt(s.tabs?.[k]?.f), sort: sort(s.tabs?.[k]?.sort, d.tabs[k].sort) }])),
     views: (Array.isArray(s.views) ? s.views : []).filter(v => TABS[v?.tab] && /^[\w-]+$/.test(v.id)).map(v => ({ id: v.id, tab: v.tab, name: str(v.name, 40), f: filt(v.f), sort: sort(v.sort, []) })) };
@@ -633,8 +640,8 @@ function restoreSheet(b) {
 }
 async function loadAll(b) { // write first, then swap what's on screen
   const s = mergeSettings(b.settings);
-  await DB.replaceAll(b.shows, { tags: b.tags, settings: s, beforeRestore: snapshot() });
-  tags = b.tags; set = s; items = new Map(b.shows.map(x => { rederive(x); return [x.id, x]; }));
+  await DB.replaceAll(b.shows, { tags: b.tags, people: b.people, settings: s, beforeRestore: snapshot() });
+  tags = b.tags; faces = b.people; set = s; items = new Map(b.shows.map(x => { rederive(x); return [x.id, x]; }));
 }
 
 /* ---------- tags ---------- */
@@ -644,9 +651,41 @@ function makeTag(name) {
   const t = { id: uid(), name, colour: tags.length % 6 }; tags.push(t); saveTags(); return t;
 }
 
-const people = () => { const m = new Map(); for (const i of items.values()) for (const n of i.mine.from || []) m.has(n.toLowerCase()) || m.set(n.toLowerCase(), n); return [...m.values()].sort((a, b) => a.localeCompare(b)); };
+/* Everyone who has recommended something, plus anyone added but not used yet. faces = [{ name, icon }] */
+const people = () => { const m = new Map(); for (const n of [...faces.map(f => f.name), ...[...items.values()].flatMap(i => i.mine.from || [])]) m.has(n.toLowerCase()) || m.set(n.toLowerCase(), n); return [...m.values()].sort((a, b) => a.localeCompare(b)); };
 const names = text => L.parsePeople(text, people());
-const peopleList = () => `<datalist id="people">${people().map(n => `<option value="${esc(n)}">`).join('')}</datalist>`;
+const iconOf = n => faces.find(f => f.name.toLowerCase() === n.toLowerCase())?.icon || '\u{1F642}';
+const saveFaces = () => DB.setKV('people', faces).catch(failed);
+function setIcon(name, icon) { const f = faces.find(x => x.name.toLowerCase() === name.toLowerCase()); if (f) f.icon = icon || f.icon; else faces.push({ name, icon: icon || '' }); saveFaces(); }
+const FACES = [...'😀😃😄😁😆😅😂🤣😊😇🙂🙃😉😌😍🥰😘😋😛😜🤪🤨🧐🤓😎🥸🤩🥳😏😒😔🙁😣😖😫🥺😢😭😤😠🤬🤯😳🥵🥶😱😨🤗🤔🤭🤫🤥😶😐😬🙄😯😴🤤😵🤐🥴🤧😷🤠😈👹👺🤡👻💀👽🤖🎃'];
+const FOLK = ['👶', '🧒', '👦', '👧', '🧑', '👱', '👱‍♀️', '👱‍♂️', '👨', '🧔', '👨‍🦰', '👨‍🦱', '👨‍🦳', '👨‍🦲', '👩', '👩‍🦰', '👩‍🦱', '👩‍🦳', '👩‍🦲', '🧓', '👴', '👵', '🙋‍♀️', '🙋‍♂️', '🤷‍♀️', '🤷‍♂️', '💁‍♀️', '💁‍♂️', '👩‍⚕️', '👨‍⚕️', '👩‍🎓', '👨‍🎓', '👩‍🏫', '👨‍🏫', '👩‍🍳', '👨‍🍳', '👩‍🌾', '👨‍🌾', '👩‍🔧', '👨‍🔧', '👩‍💻', '👨‍💻', '👩‍🎤', '👨‍🎤', '👩‍🎨', '👨‍🎨', '👩‍🚀', '👨‍🚀', '👮‍♀️', '👮‍♂️', '🕵️‍♀️', '🕵️‍♂️', '👸', '🤴', '🧕', '👳‍♂️', '🧙‍♀️', '🧙‍♂️', '🧚‍♀️', '🧛‍♀️', '🧛‍♂️', '🧜‍♀️', '🧝‍♀️', '🧝‍♂️', '🦸‍♀️', '🦸‍♂️', '🦹‍♀️', '🥷', '🎅', '🤶', '👼', '💃', '🕺'];
+const TONES = ['', '\u{1F3FB}', '\u{1F3FC}', '\u{1F3FD}', '\u{1F3FE}', '\u{1F3FF}'];
+const toned = (e, t) => t ? e.replace(/^(\p{Extended_Pictographic})\uFE0F?/u, `$1${t}`) : e; // the skin tone follows the first character
+const iconGrid = name => `<div class="faces"><div class="hstack"><span class="lab" style="flex:1">Icon for ${esc(name)}</span><button type="button" class="link small" data-a="iconDone">Done</button></div>
+  <div class="tones" role="group" aria-label="Skin tone">${TONES.map((t, i) => `<button type="button" data-a="tone" data-v="${i}" aria-pressed="${(set.tone || 0) === i}" aria-label="${['Default', 'Light', 'Medium-light', 'Medium', 'Medium-dark', 'Dark'][i]} skin tone">${toned('👋', t)}</button>`).join('')}</div>
+  <div class="emo">${[...FOLK.map(e => toned(e, TONES[set.tone || 0])), ...FACES].map(e => `<button type="button" data-a="icon" data-k="${esc(name)}" data-v="${e}" aria-pressed="${iconOf(name) === e}">${e}</button>`).join('')}</div></div>`;
+
+/* Choose who recommended something. key says which list it edits: "show", "all", or a row number in a pasted list. */
+function getFrom(key) { return key === 'show' ? cur().mine.from || [] : key === 'all' ? sheet.from : rowFrom(sheet, sheet.rows[key]); }
+function setFrom(key, list) { if (key === 'show') act(cur(), m => { m.from = list; }); else { if (key === 'all') sheet.from = list; else sheet.rows[key].from = list; renderSheet(); } }
+function peoplePick(key, label, hint = 'Type a name') {
+  const list = getFrom(key), text = sheet.pend?.[key] || '', open = sheet.who === String(key), t = text.trim().toLowerCase();
+  const all = open ? people().filter(n => !list.includes(n) && n.toLowerCase().includes(t)) : [], exact = people().some(n => n.toLowerCase() === t);
+  return `<div class="pp">${list.length ? `<div class="chips">${list.map(n => `<span class="chip person"><button type="button" data-a="iconFor" data-k="${key}" data-v="${esc(n)}" aria-label="Change icon for ${esc(n)}">${withIcon(n)}</button><button type="button" class="off" data-a="whoOff" data-k="${key}" data-v="${esc(n)}" aria-label="Remove ${esc(n)}">×</button></span>`).join('')}</div>` : ''}
+    <input type="text" id="who-${key}" data-i="who" data-k="${key}" value="${esc(text)}" placeholder="${hint}" aria-label="${esc(label)}" maxlength="60" ${NOFILL}>
+    <div>${all.length || (open && t && !exact) ? `<div class="chips found">${all.slice(0, 12).map(n => `<button type="button" class="chip" data-a="whoOn" data-k="${key}" data-v="${esc(n)}">${withIcon(n)}</button>`).join('')}${t && !exact ? `<button type="button" class="chip" data-a="whoNew" data-k="${key}">Add “${esc(text.trim())}” as a new person</button>` : ''}</div>` : ''}</div>
+    <div>${sheet.iconAt === String(key) ? iconGrid(sheet.iconName) : ''}</div></div>`;
+}
+function addWho(key, text, pickIcon) {
+  const before = people(), found = names(text); if (sheet.pend) sheet.pend[key] = '';
+  if (!found.length) return;
+  const fresh = found.filter(n => !before.includes(n)); for (const n of fresh) setIcon(n, '');
+  if (pickIcon && fresh.length) { sheet.iconAt = String(key); sheet.iconName = fresh[0]; }
+  const el = document.getElementById('who-' + key); if (el) el.value = '';
+  setFrom(key, [...new Set([...getFrom(key), ...found])]);
+}
+// A name typed but not tapped still counts when you save or close.
+function flushWho() { const p = sheet?.pend; if (!p) return; for (const k of Object.keys(p)) if (p[k].trim()) { const t = p[k]; p[k] = ''; if (k !== 'show' || cur()) addWho(k, t); } }
 function renamePerson(old, next) { // next = null removes them; a name already in use merges the two
   const swap = list => [...new Set(list.flatMap(n => n === old ? (next ? [next] : []) : [n]))];
   for (const i of items.values()) if (i.mine.from?.includes(old)) {
@@ -655,6 +694,8 @@ function renamePerson(old, next) { // next = null removes them; a name already i
     i.mine.from = swap(i.mine.from); save(i);
   }
   for (const x of [...Object.values(set.tabs), ...set.views]) { const g = x.f.groups.from; if (g) { g.inc = swap(g.inc); g.exc = swap(g.exc); } }
+  const f = faces.find(x => x.name === old), other = next && faces.find(x => x !== f && x.name.toLowerCase() === next.toLowerCase());
+  if (f) { if (next && !other) f.name = next; else { if (other && !other.icon) other.icon = f.icon; faces = faces.filter(x => x !== f); } saveFaces(); }
   redraw();
 }
 
@@ -677,7 +718,8 @@ const A = {
   add() { box.focus(); scrollTo(0, 0); }, addClear() { resetAdd(); box.focus(); }, addList: () => reviewList(find.list),
   choose(e) { const s = e.v === '-1' ? blankShow({ name: find.name, year: find.year }) : find.results[e.v]; box.blur(); confirmSheet(s, find.note); },
   confirmAdd() {
-    const { show, note, from, status, bulbs, rating } = sheet, it = addShow(show, { status, bulbs, ...(status !== 'todo' ? { face: addFace(sheet) } : {}), rating: status === 'todo' ? 0 : rating, from: names(from), notes: note.trim() });
+    flushWho();
+    const { show, note, from, status, bulbs, rating } = sheet, it = addShow(show, { status, bulbs, ...(status !== 'todo' ? { face: addFace(sheet) } : {}), rating: status === 'todo' ? 0 : rating, from, notes: note.trim() });
     resetAdd(); closeSheet(); fetchNew([it]);
     toast(`${show.name} added to ${L.STATUSES[status]}`, () => { items.delete(it.id); DB.delShow(it.id).catch(failed); render(); });
   },
@@ -696,6 +738,7 @@ const A = {
   expand(e) { expanded.has(e.id) ? expanded.delete(e.id) : expanded.add(e.id); renderList(); },
   rowBulbs(e) { const it = items.get(e.id), n = toggle(it.mine.bulbs, e.v); act(it, m => L.setBulbs(m, n), `${it.show.name}: ${L.BULBS[n || 'none']}`); refocus('rowBulbs', e); },
   rowStars(e) { const it = items.get(e.id), n = toggle(it.mine.rating, e.v); act(it, m => { m.rating = n; }, `${it.show.name}: ${n ? `${n} stars` : 'no stars'}`); refocus('rowStars', e); },
+  pin(e) { act(items.get(e.id), m => { m.pinned = !m.pinned; }); $(`#list [data-a=pin][data-id="${CSS.escape(e.id)}"][data-v="${CSS.escape(e.v)}"]`)?.focus({ preventScroll: true }); },
   rowFlip(e) { act(items.get(e.id), m => { m.face = e.v; }); refocus('rowFlip', { id: e.id }); },
   pick() { const l = visible(), w = l.map(i => 1 + (i.mine.bulbs || 0)); let r = Math.random() * w.reduce((a, b) => a + b, 0); showSheet(l[Math.max(0, w.findIndex(x => (r -= x) < 0))].id); },
   chip(e) {
@@ -734,13 +777,14 @@ const A = {
   },
   pTag(e) { sheet.tags = sheet.tags.includes(e.v) ? sheet.tags.filter(t => t !== e.v) : [...sheet.tags, e.v]; renderSheet(); },
   pAdd() {
+    flushWho();
     const s = sheet, base = Date.now(), rows = s.rows.filter(r => r.on);
     let noted = 0;
     for (const r of s.rows) { // already have it: add to its note and who recommended it, never overwrite
       if (!r.have) continue;
       const m = r.results?.[r.pick], it = m ? findTm(m.tvmazeId) : [...items.values()].find(i => i.show.name.toLowerCase() === r.title.toLowerCase());
       if (!it) continue;
-      const m2 = it.mine, people2 = names(rowFrom(s, r)), who = people2.filter(n => !m2.from?.includes(n)), given = r.bulbs ?? s.bulbs;
+      const m2 = it.mine, people2 = rowFrom(s, r), who = people2.filter(n => !m2.from?.includes(n)), given = r.bulbs ?? s.bulbs;
       const note = r.note.trim(), more = note && !m2.notes.includes(note);
       if (!who.length && !more && !(given && people2.length)) continue;
       L.syncRecs(m2); m2.from = [...(m2.from || []), ...who]; L.syncRecs(m2);
@@ -749,11 +793,16 @@ const A = {
       save(it); noted++;
     }
     // First in your list counts as newest, so "Date added" keeps the pasted order.
-    const added = rows.map((r, i) => addShow(r.results?.[r.pick] || blankShow({ name: r.title, year: r.year }), { status: s.status, bulbs: r.bulbs ?? s.bulbs, rating: s.status === 'todo' ? 0 : r.rating || 0, ...(s.status !== 'todo' ? { face: rowAddFace(s, r) } : {}), tags: [...s.tags], notes: r.note.trim(), from: names(rowFrom(s, r)), addedAt: base + rows.length - i }));
+    const added = rows.map((r, i) => addShow(r.results?.[r.pick] || blankShow({ name: r.title, year: r.year }), { status: s.status, bulbs: r.bulbs ?? s.bulbs, rating: s.status === 'todo' ? 0 : r.rating || 0, ...(s.status !== 'todo' ? { face: rowAddFace(s, r) } : {}), tags: [...s.tags], notes: r.note.trim(), from: rowFrom(s, r), addedAt: base + rows.length - i }));
     resetAdd(); closeSheet(); fetchNew(added);
     toast([added.length && `${plural(added.length, 'show')} added`, noted && `${plural(noted, 'show')} you already had updated`].filter(Boolean).join(', ') || 'Nothing to add');
   },
-  personDel(e) { const had = [...items.values()].filter(i => i.mine.from?.includes(e.v)).map(i => [i, [...i.mine.from], structuredClone(i.mine.recs || [])]); renamePerson(e.v, null); toast(`${e.v} removed`, () => { for (const [i, f, recs] of had) { i.mine.from = f; i.mine.recs = recs; save(i); } redraw(); }); },
+  whoOn(e) { addWho(e.k, e.v); }, whoNew(e) { addWho(e.k, sheet.pend?.[e.k] || '', true); },
+  whoOff(e) { if (sheet.iconName === e.v) sheet.iconAt = null; setFrom(e.k, getFrom(e.k).filter(n => n !== e.v)); },
+  iconFor(e) { const same = sheet.iconAt === e.k && sheet.iconName === e.v; sheet.iconAt = same ? null : e.k; sheet.iconName = e.v; renderSheet(); },
+  icon(e) { setIcon(e.k, e.v); sheet.iconAt = null; renderSheet(); render(); }, iconDone() { sheet.iconAt = null; renderSheet(); },
+  tone(e) { set.tone = Number(e.v); saveSet(); renderSheet(); },
+  personDel(e) { const had = [...items.values()].filter(i => i.mine.from?.includes(e.v)).map(i => [i, [...i.mine.from], structuredClone(i.mine.recs || [])]); const was = structuredClone(faces); renamePerson(e.v, null); toast(`${e.v} removed`, () => { for (const [i, f, recs] of had) { i.mine.from = f; i.mine.recs = recs; save(i); } faces = was; saveFaces(); redraw(); }); },
   posterPick() { pickFile('image/*', async f => { const s = sheet; try { s.poster = await shrink(f); renderKeepForm(); } catch { toast('That picture couldn’t be read. Try a JPG or PNG.'); } }); },
   posterClear() { sheet.poster = null; renderKeepForm(); },
   // settings
@@ -771,7 +820,8 @@ const A = {
   async doMerge() {
     const { b, added } = sheet, map = new Map(b.tags.map(t => [t.id, makeTag(t.name)?.id]));
     for (const x of added) { x.mine.tags = x.mine.tags.map(t => map.get(t)).filter(Boolean); if (items.has(x.id)) x.id += uid(); await save(x); }
-    closeSheet(); toast(`${plural(added.length, 'show')} added`); checkAll();
+    for (const f of b.people) if (!faces.some(x => x.name.toLowerCase() === f.name.toLowerCase())) faces.push(f);
+    saveFaces(); closeSheet(); toast(`${plural(added.length, 'show')} added`); checkAll();
   },
   async undoRestore() { try { const b = await DB.getKV('beforeRestore'); await loadAll(readBackup(JSON.stringify(b))); closeSheet(); toast('Restore undone'); } catch (e) { failed(e); } },
   async install() { installEvt?.prompt(); installEvt = null; renderSheet(); },
@@ -785,7 +835,6 @@ const C = { // changes to fields
   ep(e, el) { const it = items.get(e.id); tick(it, epsOf(it, e.e), el.checked); },
   season(e, el) { const it = cur(), n = Number(e.v); tick(it, it.d.out.filter(x => x.s === n && (x.id in it.mine.watched) !== el.checked), el.checked); },
   notes(e, el) { const it = cur(); if (it && it.mine.notes !== el.value) { it.mine.notes = el.value; save(it); } },
-  from(e, el) { const it = cur(); if (it) { it.mine.from = names(el.value); el.value = it.mine.from.join(', '); save(it); renderSheet(); } },
   person(e, el) { const [n] = L.parsePeople(el.value, people().filter(x => x !== e.v)); if (!n) { el.value = e.v; toast('A person needs a name. Use Remove to take them off.'); } else if (n !== e.v) renamePerson(e.v, n); },
   service(e, el) { const it = cur(); if (it) { it.mine.service = el.value.trim(); save(it); } },
   ownDate(e, el) { const it = cur(); if (it) { it.mine.ownDate = L.isDate(el.value) ? el.value : null; save(it); renderSheet(); } },
@@ -798,7 +847,7 @@ const C = { // changes to fields
   useFilter(e, el) { set.filters = L.FILTERS.map(f => f.key).filter(k => k === e.v ? el.checked : set.filters.includes(k)); saveSet(); },
   useSort(e, el) { set.sorts = L.SORTS.map(f => f.key).filter(k => k === e.v ? el.checked : set.sorts.includes(k)); saveSet(); },
   showBulbs(e, el) { set.showBulbs = el.checked; redraw(); }, showStars(e, el) { set.showStars = el.checked; redraw(); },
-  upTodo(e, el) { set.upcomingTodo = el.checked; saveSet(); },
+  upTodo(e, el) { set.upcomingTodo = el.checked; redraw(); },
   tagName(e, el) { const t = tags.find(x => x.id === e.v), v = el.value.trim(); if (!t) return; if (!v || tags.some(x => x !== t && x.name.toLowerCase() === v.toLowerCase())) { el.value = t.name; toast(v ? 'You already have a tag with that name.' : 'A tag needs a name.'); return; } t.name = v; saveTags(); },
   expInc(e, el) { sheet.inc[e.v] = el.checked; },
   pOn(e, el) { sheet.rows[e.v].on = el.checked; renderSheet(); }, pPick(e, el) { const r = sheet.rows[e.v]; r.pick = Number(el.value); markHave(r); renderSheet(); },
@@ -833,6 +882,8 @@ function renderKeepForm() { // redraw the edit form without losing what's typed
 }
 function pasteButton() { const b = $('#sheet [data-a=pAdd]'); if (b) b.outerHTML = pasteView(sheet)[2].match(/<button[^>]*data-a="pAdd".*$/s)[0]; }
 box.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); if (box.value.trim()) { clearTimeout(findTimer); runFind(); } } }); // Enter searches, never adds
+document.addEventListener('focusin', e => { const t = e.target; if (t.dataset?.i === 'who' && sheet && sheet.who !== t.dataset.k) { sheet.who = t.dataset.k; renderSheet(); } });
+document.addEventListener('keydown', e => { const t = e.target; if (e.key === 'Enter' && t.dataset?.i === 'who' && !e.isComposing) { e.preventDefault(); addWho(t.dataset.k, t.value, true); } });
 let onFile;
 function pickFile(accept, fn) { const f = $('#file'); f.accept = accept; f.value = ''; onFile = fn; f.click(); }
 $('#file').addEventListener('change', e => { const f = e.target.files[0]; if (f) onFile?.(f); });
@@ -843,10 +894,7 @@ document.addEventListener('submit', e => { const f = e.target.dataset.f; if (!f)
 document.addEventListener('input', e => {
   const t = e.target;
   if (t === box) typed(box.value);
-  else if (t.dataset.i === 'from') { // update rows in place: redrawing here would swallow a click on Add
-    sheet.from = t.value;
-    sheet.rows?.forEach((r, i) => { if (r.from == null) { const f = document.getElementById(`pf${i}`); if (f) f.value = t.value; } }); pasteButton();
-  } else if (t.dataset.i === 'rowFrom') { sheet.rows[t.dataset.v].from = t.value; pasteButton(); }
+  else if (t.dataset.i === 'who') { (sheet.pend ??= {})[t.dataset.k] = t.value; sheet.who = t.dataset.k; renderSheet(); }
   else if (t.dataset.i === 'rowNote') { sheet.rows[t.dataset.v].note = t.value; pasteButton(); }
   else if (t.dataset.i === 'note') sheet.note = t.value;
   else if (t.dataset.i === 'find') { const s = sheet; s.q = t.value; clearTimeout(findTimer); findTimer = setTimeout(() => { if (sheet === s) doSearch(s); }, 350); }
@@ -863,8 +911,8 @@ addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = 
 
 try {
   await DB.open();
-  const [shows, s, t] = await Promise.all([DB.allShows(), DB.getKV('settings'), DB.getKV('tags')]);
-  set = mergeSettings(s); tags = t || [];
+  const [shows, s, t, f] = await Promise.all([DB.allShows(), DB.getKV('settings'), DB.getKV('tags'), DB.getKV('people')]);
+  set = mergeSettings(s); tags = t || []; faces = cleanFaces(f);
   for (const it of shows) { it.mine.bulbs = L.bulbsFrom(it.mine); delete it.mine.priority; if (!it.mine.recs) L.syncRecs(it.mine, it.mine.addedAt); rederive(it); items.set(it.id, it); }
   render();
   navigator.storage?.persist?.();

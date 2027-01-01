@@ -124,6 +124,19 @@ dialog::backdrop{background:rgb(10 14 32/.6)}
 .more .rate{margin-left:-7px}.rows .rate strong{display:none}
 .info .rate button.b{width:34px}.info .rate button.h{width:17px;font-size:28px}.info .rate button.h span{width:34px}.info .rate button.h.r span{left:-17px}
 .rec{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.grid .bulbs{justify-self:start}
+.rows>li.maybe,.rows>li.pinned{border:2px dotted var(--soft);border-radius:8px;margin:6px;padding:8px}
+.rows>li.pinned{border:2px solid var(--act);background:color-mix(in srgb,var(--act) 12%,var(--card))}
+.maybe .open,.pinned .open{gap:9px}.maybe>.icon,.pinned>.icon{width:34px;margin-left:-8px}.pin{color:var(--soft)}.pinned .pin{color:var(--act)}.pinned .pin svg{fill:currentColor}
+.who{display:inline-flex;gap:4px;align-items:center}
+.pp{display:grid;gap:7px;min-width:0}.pp>div:empty{display:none}
+.chip.person{padding:0 0 0 10px;gap:0}.chip.person button{min-height:34px}.chip.person .off{width:36px;text-align:center;font-size:1.15rem}
+.found .chip{white-space:normal;min-height:40px}
+.faces{border:1px solid var(--line);border-radius:8px;padding:10px;display:grid;gap:8px}
+.emo{display:grid;grid-template-columns:repeat(auto-fill,minmax(42px,1fr));max-height:232px;overflow-y:auto}
+.emo button,.tones button{height:42px;font-size:26px;line-height:1;text-align:center;border-radius:6px}
+.tones{display:flex;gap:2px}.tones button{width:42px;font-size:22px}
+.emo [aria-pressed=true],.tones [aria-pressed=true]{background:color-mix(in srgb,var(--act) 22%,transparent)}
+.face1{font-size:24px}
 .season{border-top:1px solid var(--line)}
 .season .hd{display:flex;align-items:center;gap:10px;min-height:50px}
 .season .hd button{flex:1;display:flex;justify-content:space-between;align-items:center;gap:10px;min-height:48px;font-weight:650}
