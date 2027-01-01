@@ -11,13 +11,13 @@ const TABS = { new: 'New', upcoming: 'Upcoming', all: 'All shows', todo: 'To wat
 const DAY = 864e5;
 
 const defaults = () => ({
-  v: 2, tab: 'new', layout: 'rows', upcomingTodo: false, lastCheck: 0, lastBackup: 0,
+  v: 3, tab: 'new', layout: 'rows', upcomingTodo: false, lastCheck: 0, lastBackup: 0,
   filters: L.FILTERS.filter(f => !f.off).map(f => f.key), sorts: L.SORTS.filter(s => !s.off).map(s => s.key),
   tabs: {
     new: { f: L.newFilter(), sort: [{ key: 'newest', dir: 'desc' }] },
     upcoming: { f: L.newFilter(), sort: [] },
     all: { f: L.newFilter(), sort: [{ key: 'lastWatched', dir: 'desc' }] },
-    todo: { f: L.newFilter(), sort: [{ key: 'priority', dir: 'desc' }, { key: 'added', dir: 'desc' }] }
+    todo: { f: L.newFilter(), sort: [{ key: 'bulbs', dir: 'desc' }, { key: 'added', dir: 'desc' }] }
   }, views: []
 });
 let set = defaults(), tags = [], items = new Map(), today = L.isoDate(new Date());
@@ -151,6 +151,12 @@ const when = s => { const n = L.daysBetween(s, today); return n === 0 ? 'today' 
 const posterOf = it => it.mine?.poster || it.show.poster;
 const poster = it => { const p = posterOf(it); return p ? `<img class="poster" src="${esc(p)}" alt="" loading="lazy" decoding="async">` : `<span class="poster" aria-hidden="true">${esc(it.show.name.replace(/^the /i, '').slice(0, 1).toUpperCase())}</span>`; };
 const stars = r => r ? `<span class="stars" role="img" aria-label="${r} out of 5 stars">★★★★★<i style="width:${r * 20}%">★★★★★</i></span>` : '';
+const bulbs = n => n ? `<span class="bulbs" role="img" aria-label="${L.BULBS[n]}">${icon('bulb').repeat(n)}</span>` : '';
+const marks = m => stars(m.rating) + bulbs(m.bulbs);
+// Tapping the number already chosen clears it. Bulbs and stars are separate: neither ever changes the other.
+const bulbPick = (n, a, attrs = '') => `<div class="rate"><div class="set" role="group" aria-label="Lightbulbs">${[1, 2, 3, 4, 5].map(v => `<button type="button" class="b ${n >= v ? 'on' : ''}" data-a="${a}" data-v="${v}" ${attrs} aria-label="${L.BULBS[v]}" aria-pressed="${n === v}">${icon('bulb')}</button>`).join('')}</div></div>`;
+const starPick = (n, a, attrs = '') => `<div class="rate"><div class="set" role="group" aria-label="Stars">${Array.from({ length: 10 }, (_, i) => { const v = (i + 1) / 2; return `<button type="button" class="h ${i % 2 ? 'r' : ''} ${n >= v ? 'on' : ''}" data-a="${a}" data-v="${v}" ${attrs} aria-label="${v} out of 5" aria-pressed="${n === v}"><span>★</span></button>`; }).join('')}</div>${n ? `<strong>${n}</strong>` : ''}</div>`;
+const toggle = (now, v) => now === Number(v) ? 0 : Number(v);
 const colour = n => `var(--c${(n | 0) % 6})`;
 const tagDots = m => m.tags.map(id => tags.find(t => t.id === id)).filter(Boolean).map(t => `<span><i class="dot" style="background:${colour(t.colour)}"></i>${esc(t.name)}</span>`).join('');
 const fromText = m => m.from?.length ? `<span>From ${esc(m.from.join(', '))}</span>` : '';
@@ -261,16 +267,16 @@ function upcomingList(list) {
 const progressText = it => { const { out, unwatched, nextAir } = it.d; return !out.length ? '' : it.d.seenCount && unwatched.length ? `${unwatched.length} left` : !unwatched.length && it.mine.status === 'watching' ? (nextAir ? `Caught up, next ${when(nextAir)}` : 'Caught up') : ''; };
 function allRow(it) {
   const { mine: m, show: s } = it;
-  return `<li>${openBtn(it, `${title(s)}<span class="tagline"><span><strong>${L.STATUSES[m.status]}</strong></span>${stars(m.rating)}${progressText(it) ? `<span>${progressText(it)}</span>` : ''}</span>
+  return `<li>${openBtn(it, `${title(s)}<span class="tagline"><span><strong>${L.STATUSES[m.status]}</strong></span>${marks(m)}${progressText(it) ? `<span>${progressText(it)}</span>` : ''}</span>
     <span class="tagline">${it.d.lastWatched ? `<span>Watched ${when(L.isoDate(new Date(it.d.lastWatched)))}</span>` : ''}${s.genres.length ? `<span>${esc(s.genres.slice(0, 3).join(', '))}</span>` : ''}${fromText(m)}${tagDots(m)}</span>${m.notes ? `<span class="small note">${esc(m.notes)}</span>` : ''}`)}</li>`;
 }
 function todoRow(it) {
-  const { mine: m, show: s } = it, p = m.priority || 0;
+  const { mine: m, show: s } = it;
   const facts = [s.genres.slice(0, 3).join(', '), it.d.out.length && plural(it.d.out.length, 'episode'), s.runtime && `${s.runtime} min`].filter(Boolean);
-  return `<li>${openBtn(it, `${title(s)}<span class="tagline">${facts.map(x => `<span>${esc(x)}</span>`).join('')}${fromText(m)}${tagDots(m)}</span>${m.notes ? `<span class="small note">${esc(m.notes)}</span>` : ''}`)}
-    <button type="button" class="pri p${p}" data-a="pri" data-id="${esc(it.id)}" aria-label="Priority for ${esc(s.name)}: ${L.PRIORITIES[p]}. Tap to change">${p ? L.PRIORITIES[p] : 'Priority'}</button></li>`;
+  return `<li class="wrap">${openBtn(it, `${title(s)}<span class="tagline">${facts.map(x => `<span>${esc(x)}</span>`).join('')}${stars(m.rating)}${fromText(m)}${tagDots(m)}</span>${m.notes ? `<span class="small note">${esc(m.notes)}</span>` : ''}`)}
+    <div class="more">${bulbPick(m.bulbs, 'rowBulbs', `data-id="${esc(it.id)}"`)}</div></li>`;
 }
-const gridList = list => `<ul class="grid">${list.map(it => `<li><button type="button" data-a="show" data-id="${esc(it.id)}">${poster(it)}${title(it.show)}${stars(it.mine.rating)}${set.tab === 'todo' && it.mine.priority ? `<span class="small">${L.PRIORITIES[it.mine.priority]} priority</span>` : set.tab === 'all' ? `<span class="small soft">${L.STATUSES[it.mine.status]}</span>` : ''}</button></li>`).join('')}</ul>`;
+const gridList = list => `<ul class="grid">${list.map(it => `<li><button type="button" data-a="show" data-id="${esc(it.id)}">${poster(it)}${title(it.show)}${marks(it.mine)}${set.tab === 'all' ? `<span class="small soft">${L.STATUSES[it.mine.status]}</span>` : ''}</button></li>`).join('')}</ul>`;
 
 /* ---------- sheets ---------- */
 let sheet = null;
@@ -318,10 +324,10 @@ function showSheet(id) {
         <span class="small">${manual ? (s.status === 'Ended' ? 'Finished' : 'Still being made') : esc({ Running: 'Still running', Ended: 'Ended', 'To Be Determined': 'No word on another season', 'In Development': 'In development' }[s.status] || s.status)}${s.score ? `, ${s.score} out of 10 on TVmaze` : ''}</span>
         ${next ? `<strong>${next.own ? '' : `${esc(whatsOn(next))}: `}${fmt(next.date, { weekday: 'short' })}</strong>` : up.undated.length ? `<strong>Season ${up.undated[0]} coming, no date yet</strong>` : ''}</div></div>
       <div class="f"><span class="lab">List</span><div class="seg">${Object.entries(L.STATUSES).map(([k, v]) => `<button type="button" class="chip ${m.status === k ? 'inc' : ''}" data-a="status" data-v="${k}" aria-pressed="${m.status === k}">${v}</button>`).join('')}</div></div>
-      <div class="f"><span class="lab">My rating</span><div class="rate"><div class="set">${Array.from({ length: 10 }, (_, i) => { const v = (i + 1) / 2; return `<button type="button" class="h ${i % 2 ? 'r' : ''} ${m.rating >= v ? 'on' : ''}" data-a="rate" data-v="${v}" aria-label="${v} out of 5" aria-pressed="${m.rating === v}"><span>★</span></button>`; }).join('')}</div>${m.rating ? `<strong>${m.rating}</strong><button type="button" class="link small" data-a="rate" data-v="0">Clear</button>` : ''}</div></div>
+      <div class="f"><span class="lab">How good a match</span>${bulbPick(m.bulbs, 'bulb')}</div>
+      ${m.status === 'todo' && !m.rating ? '' : `<div class="f"><span class="lab">My rating</span>${starPick(m.rating, 'rate')}</div>`}
       <div class="f"><span class="lab">Tags</span>${tags.length ? `<div class="chips">${tags.map(t => `<button type="button" class="chip ${m.tags.includes(t.id) ? 'inc' : ''}" data-a="tag" data-v="${t.id}" aria-pressed="${m.tags.includes(t.id)}"><i class="dot" style="background:${colour(t.colour)}"></i>${esc(t.name)}</button>`).join('')}</div>` : ''}
         <form class="hstack" data-f="newTag"><input type="text" id="newTag" name="name" maxlength="40" placeholder="New tag" aria-label="New tag" autocomplete="off" data-reset="1"><button class="btn">Add tag</button></form></div>
-      <div class="f"><span class="lab">Priority</span><div class="seg">${[3, 2, 1, 0].map(p => `<button type="button" class="chip ${(m.priority || 0) === p ? 'inc' : ''}" data-a="prio" data-v="${p}" aria-pressed="${(m.priority || 0) === p}">${L.PRIORITIES[p]}</button>`).join('')}</div></div>
       <div class="f"><label for="from">Recommended by</label><input type="text" id="from" list="people" data-c="from" value="${esc((m.from || []).join(', '))}" placeholder="Separate names with commas" autocomplete="off">${peopleList()}</div>
       <div class="f"><label for="notes">Personal note</label><textarea id="notes" rows="5" data-c="notes">${esc(m.notes)}</textarea></div>
       <div class="two"><div class="f"><label for="service">Where I watch it</label><input type="text" id="service" list="services" data-c="service" value="${esc(m.service)}" autocomplete="off"><datalist id="services">${[...new Set([...items.values()].map(i => i.mine.service).filter(Boolean))].map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>
@@ -389,16 +395,17 @@ function renderMatches() {
     ${f.busy || f.list ? '' : `<li><button type="button" class="open" data-a="choose" data-v="-1"><span class="info"><span class="name">Add “${esc(f.name)}” by name only</span><span class="small soft">For shows that aren’t listed. You can fill in the details yourself.</span></span></button></li>`}</ul></div>`);
 }
 function confirmSheet(show, note) {
-  openSheet({ kind: 'confirm', show, note: note || '', from: '', view() {
-    const s = this.show;
+  openSheet({ kind: 'confirm', show, note: note || '', from: '', status: '', bulbs: 0, rating: 0, view() {
+    const s = this.show, st = this.status;
     return ['Add this show?', `<div class="hero">${poster({ show: s })}<div class="info" style="align-content:start">${title(s)}${[s.network, s.genres.join(', ')].filter(Boolean).map(x => `<span class="small">${esc(x)}</span>`).join('')}${s.summary ? `<span class="small soft note" style="-webkit-line-clamp:4">${esc(s.summary)}</span>` : ''}</div></div>
+      <div class="f"><span class="lab">Add to</span><div class="picks">${['todo', 'watching', 'watched'].map(k => `<button type="button" class="btn ${st === k ? 'main' : ''}" data-a="addTo" data-v="${k}" aria-pressed="${st === k}">${L.STATUSES[k]}</button>`).join('')}</div></div>
+      <div>${st && st !== 'watched' ? `<div class="f"><span class="lab">How good a match (optional)</span>${bulbPick(this.bulbs, 'addBulbs')}</div>` : ''}${st && st !== 'todo' ? `<div class="f"><span class="lab">My rating (optional)</span>${starPick(this.rating, 'addStars')}</div>` : ''}</div>
       <div class="f"><label for="aFrom">Recommended by (optional)</label><input type="text" id="aFrom" list="people" data-i="from" value="${esc(this.from)}" ${NOFILL}>${peopleList()}</div>
-      <div class="f"><label for="aNote">Personal note (optional)</label><textarea id="aNote" rows="2" data-i="note">${esc(this.note)}</textarea></div>
-      <div class="f" style="margin:0"><span class="lab">Add to</span><div class="picks">${['todo', 'watching', 'watched'].map(k => btn('confirmAdd', L.STATUSES[k], '', `data-v="${k}"`)).join('')}</div></div>`, btn('close', 'Cancel')];
+      <div class="f" style="margin:0"><label for="aNote">Personal note (optional)</label><textarea id="aNote" rows="2" data-i="note">${esc(this.note)}</textarea></div>`, btn('close', 'Cancel', 'left') + btn('confirmAdd', st ? `Add to ${L.STATUSES[st]}` : 'Choose a list', 'main', st ? '' : 'disabled')];
   } });
 }
 function reviewList(list) {
-  const s = { kind: 'review', status: 'todo', from: '', tags: [], priority: 0, skipped: list.skipped, rows: list.rows.map(x => ({ ...x, state: 'wait', on: true, results: null, pick: -1 })), view() { return pasteView(this); } };
+  const s = { kind: 'review', status: 'todo', from: '', tags: [], bulbs: 0, skipped: list.skipped, rows: list.rows.map(x => ({ ...x, state: 'wait', on: true, results: null, pick: -1 })), view() { return pasteView(this); } };
   box.blur(); openSheet(s);
   (async () => { for (const x of s.rows) { if (sheet !== s) return; await lookupRow(s, x); } })();
 }
@@ -424,16 +431,16 @@ async function doSearch(s) {
 }
 function pasteView(s) {
   const opts = `
-    <div class="f"><span class="lab">Priority for all of them</span><div class="seg">${[3, 2, 1, 0].map(p => `<button type="button" class="chip ${s.priority === p ? 'inc' : ''}" data-a="pPrio" data-v="${p}" aria-pressed="${s.priority === p}">${L.PRIORITIES[p]}</button>`).join('')}</div></div>
     <div class="f"><span class="lab">Tags for all of them</span><div class="chips">${tags.map(t => `<button type="button" class="chip ${s.tags.includes(t.id) ? 'inc' : ''}" data-a="pTag" data-v="${t.id}" aria-pressed="${s.tags.includes(t.id)}">${esc(t.name)}</button>`).join('')}</div><form class="hstack" data-f="pNewTag"><input type="text" id="pNewTag" name="name" maxlength="40" placeholder="New tag" aria-label="New tag" autocomplete="off" data-reset="1"><button class="btn">Add tag</button></form></div>`;
   const n = s.rows.filter(r => r.on).length, upd = s.rows.filter(r => r.have && (rowFrom(s, r).trim() || r.note.trim())).length, left = s.rows.filter(r => r.state === 'wait').length;
   return [`Add ${plural(s.rows.length, 'show')}?`, `<p class="soft" style="margin-bottom:12px">${left ? `Looking up ${s.rows.length - left + 1} of ${s.rows.length}…` : 'Change any that matched the wrong show.'}${s.skipped ? ` Skipped ${plural(s.skipped, 'line')} that didn’t look like a title.` : ''}</p>
     <div class="f"><span class="lab">Add to</span>${segStatus(s.status)}</div>
+    <div>${s.status === 'watched' ? '' : `<div class="f"><span class="lab">How good a match, for all of them</span>${bulbPick(s.bulbs, 'addBulbs')}</div>`}</div>
     <div class="f"><label for="pFrom">Who recommended these?</label><input type="text" id="pFrom" list="people" data-i="from" value="${esc(s.from)}" placeholder="Leave empty if nobody did" autocomplete="off">${peopleList()}<span class="small soft">Fills in every show below. Change any that came from someone else.</span></div>
     <ul class="rows" style="margin-bottom:20px">${s.rows.map((r, i) => { const m = r.results?.[r.pick]; return `<li class="wrap"><input type="checkbox" data-c="pOn" data-v="${i}" ${r.on ? 'checked' : ''} ${r.have ? 'disabled' : ''} aria-label="Add ${esc(r.title)}">${poster({ show: m || { name: r.title } })}<span class="info">
       <span class="hstack"><input type="text" id="pt${i}" data-c="pTitle" data-v="${i}" value="${esc(r.title)}" aria-label="Title to look up"></span>
       ${r.state === 'wait' ? '<span class="small soft">Looking up…</span>' : r.state === 'fail' ? '<span class="small bad">Couldn’t reach TVmaze. It’ll be added by name only.</span>' : r.results.length ? `<select id="ps${i}" data-c="pPick" data-v="${i}" aria-label="Match for ${esc(r.title)}">${r.results.map((x, j) => `<option value="${j}" ${j === r.pick ? 'selected' : ''}>${esc(x.name)}${x.year ? ` (${x.year})` : ''}${x.network ? `, ${esc(x.network)}` : ''}</option>`).join('')}<option value="-1" ${r.pick < 0 ? 'selected' : ''}>None of these, add by name only</option></select>` : '<span class="small">Not on TVmaze. It’ll be added by name only.</span>'}
-      ${r.have ? `<span class="small">Already in ${L.STATUSES[r.have]}. Your note and who recommended it will be added to it.</span>` : ''}<span class="hstack small"><label for="pf${i}">From</label><input type="text" id="pf${i}" list="people" data-i="rowFrom" data-v="${i}" value="${esc(rowFrom(s, r))}" aria-label="Who recommended ${esc(r.title)}" autocomplete="off"></span><label class="small" for="pn${i}">Personal note</label><textarea id="pn${i}" rows="3" class="small" data-i="rowNote" data-v="${i}">${esc(r.note)}</textarea></span></li>`; }).join('')}</ul>${opts}`,
+      ${r.have ? `<span class="small">Already in ${L.STATUSES[r.have]}. Your note and who recommended it will be added to it.</span>` : ''}<span class="hstack small"><label for="pf${i}">From</label><input type="text" id="pf${i}" list="people" data-i="rowFrom" data-v="${i}" value="${esc(rowFrom(s, r))}" aria-label="Who recommended ${esc(r.title)}" autocomplete="off"></span>${r.have ? '' : s.status === 'watched' ? starPick(r.rating || 0, 'rowPickStars', `data-r="${i}"`) : bulbPick(r.bulbs ?? s.bulbs, 'rowPickBulbs', `data-r="${i}"`)}<label class="small" for="pn${i}">Personal note</label><textarea id="pn${i}" rows="3" class="small" data-i="rowNote" data-v="${i}">${esc(r.note)}</textarea></span></li>`; }).join('')}</ul>${opts}`,
     btn('close', 'Cancel', 'left') + btn('pAdd', left ? 'Looking up…' : n || !upd ? `Add ${n} to ${L.STATUSES[s.status]}` : `Update ${plural(upd, 'show')}`, 'main', left || !(n || upd) ? 'disabled' : '')];
 }
 const rowFrom = (s, r) => r.from ?? s.from; // a show follows the whole list until you edit it
@@ -545,14 +552,14 @@ function exportSheet() {
   const tab = set.tab;
   openSheet({ kind: 'export', inc: { rating: true, tags: true, from: true, notes: false }, view() {
     const n = visible(tab).length;
-    return [`Export ${TABS[tab]}`, `<p>${plural(n, 'show')}, exactly as filtered and sorted now.</p><div style="margin:14px 0">${[['rating', 'My ratings'], ['tags', 'My tags'], ['from', 'Who recommended it'], ['notes', 'My notes']].map(([k, l]) => `<label class="set-row"><input type="checkbox" data-c="expInc" data-v="${k}" ${this.inc[k] ? 'checked' : ''}>${l}</label>`).join('')}</div>
+    return [`Export ${TABS[tab]}`, `<p>${plural(n, 'show')}, exactly as filtered and sorted now.</p><div style="margin:14px 0">${[['rating', 'My stars and lightbulbs'], ['tags', 'My tags'], ['from', 'Who recommended it'], ['notes', 'My notes']].map(([k, l]) => `<label class="set-row"><input type="checkbox" data-c="expInc" data-v="${k}" ${this.inc[k] ? 'checked' : ''}>${l}</label>`).join('')}</div>
       <div class="chips">${btn('expCopy', 'Copy as text', 'main')}${btn('expText', 'Text file')}${btn('expCsv', 'Spreadsheet (CSV)')}${tab === 'upcoming' ? btn('expIcs', 'Calendar file') : ''}</div>
       ${tab === 'upcoming' ? '<p class="small soft" style="margin-top:14px">The calendar file includes every dated episode for these shows. Open it in your calendar app to get reminders.</p>' : '<p class="small soft" style="margin-top:14px">The text version can be pasted back into the app, on this or another device.</p>'}`, DONE];
   } });
 }
 const tagNames = m => m.tags.map(id => tags.find(t => t.id === id)?.name).filter(Boolean);
 function exportText(inc) {
-  const extras = it => [inc.rating && it.mine.rating && `${it.mine.rating}/5`, inc.tags && tagNames(it.mine).join(', '), inc.from && it.mine.from?.length && `from ${it.mine.from.join(', ')}`, inc.notes && it.mine.notes.replace(/\s*\n\s*/g, ' ')].filter(Boolean);
+  const extras = it => [inc.rating && it.mine.rating && `${it.mine.rating}/5 stars`, inc.rating && it.mine.bulbs && L.BULBS[it.mine.bulbs], inc.tags && tagNames(it.mine).join(', '), inc.from && it.mine.from?.length && `from ${it.mine.from.join(', ')}`, inc.notes && it.mine.notes.replace(/\s*\n\s*/g, ' ')].filter(Boolean);
   const name = it => it.show.name + (it.show.year ? ` (${it.show.year})` : '');
   const line = (it, more = []) => { const x = [...more, ...extras(it)]; return name(it) + (x.length ? ` – ${x.join('; ')}` : ''); };
   if (set.tab === 'upcoming') return Object.entries(upcomingRows(visible())).filter(([, r]) => r.length).map(([h, rows]) => `${h}:\n${rows.map(r => line(r.it, [r.date ? `${fmt(r.date)}, ${whatsOn(r)}` : `Season ${r.season}`])).join('\n')}`).join('\n\n');
@@ -561,9 +568,9 @@ function exportText(inc) {
 }
 function exportCSV(inc) {
   const up = set.tab === 'upcoming';
-  const base = ['Title', 'Year', 'List', 'Genres', 'Type', 'Channel', 'Where I watch it', 'Priority', 'Episodes watched', 'Episodes out', 'Last watched', 'Newest episode', 'Next air date'];
+  const base = ['Title', 'Year', 'List', 'Genres', 'Type', 'Channel', 'Where I watch it', 'Lightbulbs', 'Episodes watched', 'Episodes out', 'Last watched', 'Newest episode', 'Next air date'];
   const extra = [inc.rating && 'My rating', inc.tags && 'Tags', inc.from && 'Recommended by', inc.notes && 'Notes'].filter(Boolean);
-  const row = ({ show: s, mine: m, d }) => [s.name, s.year, L.STATUSES[m.status], s.genres.join('; '), s.type, s.network, m.service, m.priority ? L.PRIORITIES[m.priority] : '', d.seenCount, d.out.length, d.lastWatched ? L.isoDate(new Date(d.lastWatched)) : '', d.newest, d.nextAir,
+  const row = ({ show: s, mine: m, d }) => [s.name, s.year, L.STATUSES[m.status], s.genres.join('; '), s.type, s.network, m.service, m.bulbs || '', d.seenCount, d.out.length, d.lastWatched ? L.isoDate(new Date(d.lastWatched)) : '', d.newest, d.nextAir,
     ...(inc.rating ? [m.rating || ''] : []), ...(inc.tags ? [tagNames(m).join('; ')] : []), ...(inc.from ? [(m.from || []).join('; ')] : []), ...(inc.notes ? [m.notes] : [])];
   const rows = up ? visible().flatMap(it => [...it.d.upcoming.dated.map(x => [x.date, whatsOn(x), ...row(it)]), ...it.d.upcoming.undated.map(n => ['', `Season ${n}`, ...row(it)])]).sort((a, b) => (a[0] || '9').localeCompare(b[0] || '9')) : visible().map(row);
   return L.toCSV([[...(up ? ['Date', 'What'] : []), ...base, ...extra], ...rows]);
@@ -586,7 +593,7 @@ function readBackup(raw) { // rebuild every field, so a damaged or edited file c
       seasons: (Array.isArray(s.seasons) ? s.seasons : []).filter(x => num(x?.n) != null).map(x => ({ n: x.n, premiere: okDate(x.premiere), count: num(x.count) }))
     }), mine: L.newMine({
       status: L.STATUSES[m.status] ? m.status : 'watching', rating: Math.min(5, Math.max(0, num(m.rating) || 0)), tags: (Array.isArray(m.tags) ? m.tags : []).filter(t => tg.some(x => x.id === t)), from: L.parsePeople((Array.isArray(m.from) ? m.from : []).map(n => str(n, 60)).join(',')), notes: str(m.notes, 20000),
-      priority: L.PRIORITIES[m.priority] ? Number(m.priority) : 0, service: str(m.service, 100), watched: Object.fromEntries(Object.entries(m.watched || {}).filter(([, t]) => num(t) != null)),
+      bulbs: L.bulbsFrom(m), service: str(m.service, 100), watched: Object.fromEntries(Object.entries(m.watched || {}).filter(([, t]) => num(t) != null)),
       lastSet: okDate(m.lastSet), ownDate: okDate(m.ownDate), addedAt: num(m.addedAt) || Date.now(), ...(okPoster(m.poster) ? { poster: m.poster } : {}), ...(num(m.markAll) != null ? { markAll: m.markAll } : {})
     })
   }));
@@ -595,11 +602,13 @@ function readBackup(raw) { // rebuild every field, so a damaged or edited file c
 function mergeSettings(s) { // keep only settings this version understands
   const d = defaults(); if (!s || typeof s !== 'object') return d;
   // 'from' arrived in version 2, so switch it on for settings saved before that
-  const keys = (list, defs, dflt) => Array.isArray(list) ? defs.map(f => f.key).filter(k => list.includes(k) || (k === 'from' && !(s.v >= 2))) : dflt;
+  // and lightbulbs replaced priority in version 3
+  const key = k => k === 'priority' ? 'bulbs' : k;
+  const keys = (list, defs, dflt) => Array.isArray(list) ? defs.map(f => f.key).filter(k => list.map(key).includes(k) || (k === 'from' && !(s.v >= 2))) : dflt;
   const strs = a => Array.isArray(a) ? a.filter(v => typeof v === 'string') : [];
-  const filt = f => ({ match: f?.match === 'any' ? 'any' : 'all', groups: Object.fromEntries(Object.entries(f?.groups || {}).filter(([k]) => L.filterDef(k)).map(([k, g]) => [k, { inc: strs(g?.inc), exc: strs(g?.exc), mode: g?.mode === 'all' ? 'all' : 'any' }])) });
-  const sort = (r, dflt) => Array.isArray(r) ? r.filter(x => L.sortDef(x?.key)).map(x => ({ key: x.key, dir: x.dir === 'asc' ? 'asc' : 'desc' })) : dflt;
-  return { v: 2, tab: TABS[s.tab] ? s.tab : d.tab, layout: s.layout === 'grid' ? 'grid' : 'rows', upcomingTodo: !!s.upcomingTodo, lastCheck: num(s.lastCheck) || 0, lastBackup: num(s.lastBackup) || 0,
+  const filt = f => ({ match: f?.match === 'any' ? 'any' : 'all', groups: Object.fromEntries(Object.entries(f?.groups || {}).filter(([k]) => L.filterDef(key(k))).map(([k, g]) => [key(k), { inc: strs(g?.inc).map(v => k === 'priority' ? L.bulbValue(v) : v), exc: strs(g?.exc).map(v => k === 'priority' ? L.bulbValue(v) : v), mode: g?.mode === 'all' ? 'all' : 'any' }])) });
+  const sort = (r, dflt) => Array.isArray(r) ? r.filter(x => L.sortDef(key(x?.key))).map(x => ({ key: key(x.key), dir: x.dir === 'asc' ? 'asc' : 'desc' })) : dflt;
+  return { v: 3, tab: TABS[s.tab] ? s.tab : d.tab, layout: s.layout === 'grid' ? 'grid' : 'rows', upcomingTodo: !!s.upcomingTodo, lastCheck: num(s.lastCheck) || 0, lastBackup: num(s.lastBackup) || 0,
     filters: keys(s.filters, L.FILTERS, d.filters), sorts: keys(s.sorts, L.SORTS, d.sorts),
     tabs: Object.fromEntries(Object.keys(TABS).map(k => [k, { f: filt(s.tabs?.[k]?.f), sort: sort(s.tabs?.[k]?.sort, d.tabs[k].sort) }])),
     views: (Array.isArray(s.views) ? s.views : []).filter(v => TABS[v?.tab] && /^[\w-]+$/.test(v.id)).map(v => ({ id: v.id, tab: v.tab, name: str(v.name, 40), f: filt(v.f), sort: sort(v.sort, []) })) };
@@ -650,10 +659,14 @@ const A = {
   tab(e) { set.tab = e.v; saveSet(); render(); scrollTo(0, 0); },
   add() { box.focus(); scrollTo(0, 0); }, addClear() { resetAdd(); box.focus(); }, addList: () => reviewList(find.list),
   choose(e) { const s = e.v === '-1' ? blankShow({ name: find.name, year: find.year }) : find.results[e.v]; box.blur(); confirmSheet(s, find.note); },
-  confirmAdd(e) {
-    const { show, note, from } = sheet, it = addShow(show, { status: e.v, from: names(from), notes: note || '' });
+  confirmAdd() {
+    const { show, note, from, status, bulbs, rating } = sheet, it = addShow(show, { status, bulbs: status === 'watched' ? 0 : bulbs, rating: status === 'todo' ? 0 : rating, from: names(from), notes: note.trim() });
     resetAdd(); closeSheet(); fetchNew([it]);
-    toast(`${show.name} added to ${L.STATUSES[e.v]}`, () => { items.delete(it.id); DB.delShow(it.id).catch(failed); render(); });
+    toast(`${show.name} added to ${L.STATUSES[status]}`, () => { items.delete(it.id); DB.delShow(it.id).catch(failed); render(); });
+  },
+  addBulbs(e) { sheet.bulbs = toggle(sheet.bulbs, e.v); renderSheet(); }, addStars(e) { sheet.rating = toggle(sheet.rating, e.v); renderSheet(); },
+  rowPickBulbs(e) { const r = sheet.rows[e.r]; r.bulbs = toggle(r.bulbs ?? sheet.bulbs, e.v); renderSheet(); },
+  rowPickStars(e) { const r = sheet.rows[e.r]; r.rating = toggle(r.rating || 0, e.v); renderSheet();
   },
 
   settings: () => settingsSheet(), custom: () => settingsSheet(true), filters: filterSheet, sorts: sortSheet, export: exportSheet, close: closeSheet,
@@ -663,8 +676,12 @@ const A = {
   tick(e) { const it = items.get(e.id); tick(it, epsOf(it, e.e), true); },
   tickAll(e) { const it = items.get(e.id); tick(it, it.d.unwatched, true); expanded.delete(e.id); },
   expand(e) { expanded.has(e.id) ? expanded.delete(e.id) : expanded.add(e.id); renderList(); },
-  pri(e) { const it = items.get(e.id), sel = `[data-a=pri][data-id="${CSS.escape(e.id)}"]`; act(it, m => { m.priority = ((m.priority || 0) + 3) % 4; }, `${it.show.name}: ${L.PRIORITIES[((it.mine.priority || 0) + 3) % 4]}`); $(sel)?.focus({ preventScroll: true }); },
-  pick() { const l = visible(), w = l.map(i => 1 + (i.mine.priority || 0)); let r = Math.random() * w.reduce((a, b) => a + b, 0); showSheet(l[Math.max(0, w.findIndex(x => (r -= x) < 0))].id); },
+  rowBulbs(e) {
+    const it = items.get(e.id), n = toggle(it.mine.bulbs, e.v);
+    act(it, m => { m.bulbs = n; }, `${it.show.name}: ${L.BULBS[n || 'none']}`);
+    $(`#list [data-a=rowBulbs][data-id="${CSS.escape(e.id)}"][data-v="${e.v}"]`)?.focus({ preventScroll: true });
+  },
+  pick() { const l = visible(), w = l.map(i => 1 + (i.mine.bulbs || 0)); let r = Math.random() * w.reduce((a, b) => a + b, 0); showSheet(l[Math.max(0, w.findIndex(x => (r -= x) < 0))].id); },
   chip(e) {
     const f = tabSet().f, g = f.groups[e.k] ??= { inc: [], exc: [], mode: 'any' };
     if (g.inc.includes(e.v)) { g.inc = g.inc.filter(v => v !== e.v); g.exc.push(e.v); } else if (g.exc.includes(e.v)) g.exc = g.exc.filter(v => v !== e.v); else g.inc.push(e.v);
@@ -682,8 +699,8 @@ const A = {
   sortAdd() { const s = tabSet().sort, d = L.SORTS.find(x => set.sorts.includes(x.key) && !s.some(r => r.key === x.key)); s.push({ key: d.key, dir: d.first || 'desc' }); redraw(); },
   // show sheet
   status: e => setStatus(cur(), e.v),
-  rate: e => act(cur(), m => { m.rating = Number(e.v); }),
-  prio: e => act(cur(), m => { m.priority = Number(e.v); }),
+  rate: e => act(cur(), m => { m.rating = toggle(m.rating, e.v); }),
+  bulb: e => act(cur(), m => { m.bulbs = toggle(m.bulbs, e.v); }),
   tag: e => act(cur(), m => { m.tags = m.tags.includes(e.v) ? m.tags.filter(t => t !== e.v) : [...m.tags, e.v]; }),
   season(e) { const n = Number(e.v); sheet.open.has(n) ? sheet.open.delete(n) : sheet.open.add(n); renderSheet(); },
   upTo(e) { const it = cur(), i = it.show.episodes.findIndex(x => String(x.id) === e.e), upto = new Set(it.show.episodes.slice(0, i + 1)); tick(it, it.d.unwatched.filter(x => upto.has(x)), true); },
@@ -697,7 +714,6 @@ const A = {
     const it = items.get(sheet.linkId), show = sheet.results[e.v]; toast('Loading episodes…');
     TV.loadShow(show.tvmazeId, true).then(async f => { await applyShow(it, f); showSheet(it.id); toast(`Matched to ${f.name}`); }).catch(() => toast('TVmaze didn’t answer. Try again shortly.'));
   },
-  pPrio(e) { sheet.priority = Number(e.v); renderSheet(); },
   pTag(e) { sheet.tags = sheet.tags.includes(e.v) ? sheet.tags.filter(t => t !== e.v) : [...sheet.tags, e.v]; renderSheet(); },
   pAdd() {
     const s = sheet, base = Date.now(), rows = s.rows.filter(r => r.on);
@@ -710,7 +726,7 @@ const A = {
       if (it && (who.length || more)) { it.mine.from = [...(it.mine.from || []), ...who]; if (more) it.mine.notes = [it.mine.notes.trim(), note].filter(Boolean).join('\n\n'); save(it); noted++; }
     }
     // First in your list counts as newest, so "Date added" keeps the pasted order.
-    const added = rows.map((r, i) => addShow(r.results?.[r.pick] || blankShow({ name: r.title, year: r.year }), { status: s.status, priority: s.priority, tags: [...s.tags], notes: r.note.trim(), from: names(rowFrom(s, r)), addedAt: base + rows.length - i }));
+    const added = rows.map((r, i) => addShow(r.results?.[r.pick] || blankShow({ name: r.title, year: r.year }), { status: s.status, bulbs: s.status === 'watched' ? 0 : r.bulbs ?? s.bulbs, rating: s.status === 'watched' ? r.rating || 0 : 0, tags: [...s.tags], notes: r.note.trim(), from: names(rowFrom(s, r)), addedAt: base + rows.length - i }));
     resetAdd(); closeSheet(); fetchNew(added);
     toast([added.length && `${plural(added.length, 'show')} added`, noted && `${plural(noted, 'show')} you already had updated`].filter(Boolean).join(', ') || 'Nothing to add');
   },
@@ -825,7 +841,7 @@ try {
   await DB.open();
   const [shows, s, t] = await Promise.all([DB.allShows(), DB.getKV('settings'), DB.getKV('tags')]);
   set = mergeSettings(s); tags = t || [];
-  for (const it of shows) { rederive(it); items.set(it.id, it); }
+  for (const it of shows) { it.mine.bulbs = L.bulbsFrom(it.mine); delete it.mine.priority; rederive(it); items.set(it.id, it); }
   render();
   navigator.storage?.persist?.();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e => console.warn(e));

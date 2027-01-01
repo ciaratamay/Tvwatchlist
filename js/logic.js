@@ -1,7 +1,7 @@
 // Pure functions only: no DOM, no storage, no network. Everything here is unit-testable.
 
 export const STATUSES = { watching: 'Watching', watched: 'Watched', todo: 'To watch', paused: 'Paused', dropped: 'Dropped' };
-export const PRIORITIES = { 3: 'High', 2: 'Medium', 1: 'Low', 0: 'No priority' };
+export const BULBS = { 5: '5 bulbs', 4: '4 bulbs', 3: '3 bulbs', 2: '2 bulbs', 1: '1 bulb', none: 'No bulbs' };
 const PROGRESS = { unstarted: 'Not started', partway: 'Part way', caughtup: 'Caught up' };
 const AIR = { Running: 'Still running', Ended: 'Ended', 'To Be Determined': 'Awaiting news', 'In Development': 'In development' };
 const RATINGS = { r5: '5 stars', r4: '4 to 4½', r3: '3 to 3½', r2: '2 to 2½', r1: 'Under 2', none: 'Not rated' };
@@ -16,9 +16,14 @@ export const isDate = s => typeof s === 'string' && /^\d{4}-\d\d-\d\d$/.test(s) 
 export const epCode = e => `S${e.s} E${e.e ?? '?'}`;
 
 export const newMine = (over = {}) => ({
-  status: 'watching', rating: 0, tags: [], from: [], notes: '', priority: 0, service: '', watched: {},
+  status: 'watching', rating: 0, tags: [], from: [], notes: '', bulbs: 0, service: '', watched: {},
   lastSet: null, ownDate: null, addedAt: Date.now(), ...over
 });
+
+// Priority became lightbulbs: High 5, Medium 3, Low 1.
+const FROM_PRIORITY = { 3: 5, 2: 3, 1: 1 };
+export const bulbsFrom = m => Number.isInteger(m.bulbs) ? Math.min(5, Math.max(0, m.bulbs)) : FROM_PRIORITY[m.priority] || 0;
+export const bulbValue = v => String(FROM_PRIORITY[v] || 'none'); // the same change for saved filters
 
 /* ---------- derived facts about one show ---------- */
 export function derive(show, mine, today) {
@@ -78,7 +83,7 @@ export const FILTERS = [
   { key: 'genre', label: 'Genre', many: true, values: i => i.show.genres?.length ? i.show.genres : ['none'] },
   { key: 'type', label: 'Type of show', values: i => orNone(i.show.type) },
   { key: 'rating', label: 'My rating', names: RATINGS, values: i => { const r = i.mine.rating; return [!r ? 'none' : r >= 5 ? 'r5' : r >= 4 ? 'r4' : r >= 3 ? 'r3' : r >= 2 ? 'r2' : 'r1']; } },
-  { key: 'priority', label: 'Priority', names: PRIORITIES, order: ['3', '2', '1', '0'], values: i => [String(i.mine.priority || 0)] },
+  { key: 'bulbs', label: 'Lightbulbs', names: BULBS, order: ['5', '4', '3', '2', '1', 'none'], values: i => [i.mine.bulbs ? String(i.mine.bulbs) : 'none'] },
   { key: 'progress', label: 'Progress', names: PROGRESS, values: i => [i.d.progress] },
   { key: 'air', label: 'Still being made', names: AIR, values: i => orNone(i.show.status) },
   { key: 'service', label: 'Where I watch it', values: i => orNone(i.mine.service) },
@@ -115,7 +120,7 @@ export const SORTS = [
   { key: 'lastWatched', label: 'When I watched it', desc: 'most recent first', asc: 'longest ago first', get: i => i.d.lastWatched },
   { key: 'newest', label: 'Newest episode out', desc: 'newest first', asc: 'oldest first', get: i => i.d.newest },
   { key: 'rating', label: 'My rating', desc: 'highest first', asc: 'lowest first', get: i => i.mine.rating || null },
-  { key: 'priority', label: 'Priority', desc: 'highest first', asc: 'lowest first', get: i => i.mine.priority || null },
+  { key: 'bulbs', label: 'Lightbulbs', desc: 'most first', asc: 'fewest first', get: i => i.mine.bulbs || null },
   { key: 'title', label: 'Title', desc: 'Z to A', asc: 'A to Z', first: 'asc', get: i => plainTitle(i.show.name) },
   { key: 'from', label: 'Who recommended it', desc: 'Z to A', asc: 'A to Z', first: 'asc', get: i => i.mine.from?.[0]?.toLowerCase() || null },
   { key: 'added', label: 'Date added', desc: 'newest first', asc: 'oldest first', get: i => i.mine.addedAt },
