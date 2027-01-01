@@ -11,7 +11,7 @@ const TABS = { new: 'New', upcoming: 'Upcoming', all: 'All shows', todo: 'To wat
 const DAY = 864e5;
 
 const defaults = () => ({
-  v: 3, tab: 'new', layout: 'rows', upcomingTodo: false, showBulbs: true, showStars: true, lastCheck: 0, lastBackup: 0,
+  v: 4, tab: 'new', layout: 'rows', upcomingTodo: false, showBulbs: true, showStars: true, lastCheck: 0, lastBackup: 0,
   filters: L.FILTERS.filter(f => !f.off).map(f => f.key), sorts: L.SORTS.filter(s => !s.off).map(s => s.key),
   tabs: {
     new: { f: L.newFilter(), sort: [{ key: 'newest', dir: 'desc' }] },
@@ -43,6 +43,7 @@ const tickAll = (it, eps, when) => { for (const e of eps) it.mine.watched[e.id] 
 function setStatus(it, status) {
   act(it, m => {
     const was = m.status; m.status = status;
+    if (status !== 'watched') delete m.rewatch;
     if (status === 'watched') {
       if (!it.show.fetchedAt && it.show.tvmazeId) m.markAll = Date.now();
       else if (was !== 'watched') tickAll(it, it.d.unwatched, Date.now());
@@ -124,7 +125,7 @@ function inTab(it, tab) {
   const s = it.mine.status, live = s === 'watching' || s === 'watched';
   if (tab === 'new') return live && it.d.unwatched.length > 0;
   if (tab === 'upcoming') return (live || (s === 'todo' && (set.upcomingTodo || it.mine.pinned))) && isComing(it);
-  return tab === 'all' || s === 'todo';
+  return tab === 'all' || s === 'todo' || !!it.mine.rewatch; // a rewatch stays on its own list as well
 }
 const tabFilters = tab => set.filters.filter(k => !(tab === 'todo' && k === 'status'));
 function visible(tab = set.tab) {
@@ -156,14 +157,19 @@ const bulbs = n => n ? `<span class="bulbs" role="img" aria-label="${L.BULBS[n]}
 // Lists show bulbs or stars as the arrow on each show says, within what "Show in lists" allows.
 const canFlip = m => m.status !== 'todo' || !!m.rating;
 const listFace = m => { const f = L.faceOf(m), b = set.showBulbs, s = set.showStars; return b && s ? f : b ? 'bulbs' : s && canFlip(m) ? 'stars' : ''; };
-const marks = m => ({ bulbs: bulbs(m.bulbs), stars: stars(m.rating) })[listFace(m)] || '';
+const seenOnTodo = it => set.tab === 'todo' && L.seenBefore(it);
+const marks = (m, face = listFace(m)) => ({ bulbs: bulbs(m.bulbs), stars: stars(m.rating) })[face] || '';
 // Tapping the number already chosen clears it. Bulbs and stars are separate: neither ever changes the other.
 const bulbPick = (n, a, attrs = '') => `<div class="rate"><div class="set" role="group" aria-label="Lightbulbs">${[1, 2, 3, 4, 5].map(v => `<button type="button" class="b ${n >= v ? 'on' : ''}" data-a="${a}" data-v="${v}" ${attrs} aria-label="${L.BULBS[v]}" aria-pressed="${n === v}">${icon('bulb')}</button>`).join('')}</div></div>`;
 const starPick = (n, a, attrs = '') => `<div class="rate"><div class="set" role="group" aria-label="Stars">${Array.from({ length: 10 }, (_, i) => { const v = (i + 1) / 2; return `<button type="button" class="h ${i % 2 ? 'r' : ''} ${n >= v ? 'on' : ''}" data-a="${a}" data-v="${v}" ${attrs} aria-label="${v} out of 5" aria-pressed="${n === v}"><span>★</span></button>`; }).join('')}</div>${n ? `<strong>${n}</strong>` : ''}</div>`;
 const flip = (face, a, attrs) => `<button type="button" class="icon flip" data-a="${a}" data-v="${face === 'bulbs' ? 'stars' : 'bulbs'}" ${attrs} aria-label="${face === 'bulbs' ? 'Hide lightbulbs, show stars' : 'Hide stars, show lightbulbs'}">${icon(face === 'bulbs' ? 'down' : 'up')}</button>`;
 // One row that holds the bulbs or the stars, with an arrow to swap which you see. a = [bulbs, stars, arrow] actions.
 const facePick = (face, m, a, attrs = '', arrow = true) => `<div class="face">${face === 'bulbs' ? bulbPick(m.bulbs || 0, a[0], attrs) : starPick(m.rating || 0, a[1], attrs)}${arrow ? flip(face, a[2], attrs) : ''}</div>`;
-const rowFace = it => { const f = listFace(it.mine); return f ? `<div class="more">${facePick(f, it.mine, ['rowBulbs', 'rowStars', 'rowFlip'], `data-id="${esc(it.id)}"`, set.showBulbs && set.showStars && canFlip(it.mine))}</div>` : ''; };
+const rowFace = it => { // on To watch, a show you've seen has its stars there instead of bulbs
+  const stars = seenOnTodo(it) && set.showStars, f = stars ? 'stars' : listFace(it.mine);
+  return f ? `<div class="more">${facePick(f, it.mine, ['rowBulbs', 'rowStars', 'rowFlip'], `data-id="${esc(it.id)}"`, !stars && set.showBulbs && set.showStars && canFlip(it.mine))}</div>` : '';
+};
+const again = (text = 'Watched before') => `<span class="again">${icon('again')}${text}</span>`;
 const toggle = (now, v) => now === Number(v) ? 0 : Number(v);
 const colour = n => `var(--c${(n | 0) % 6})`;
 const tagDots = m => m.tags.map(id => tags.find(t => t.id === id)).filter(Boolean).map(t => `<span><i class="dot" style="background:${colour(t.colour)}"></i>${esc(t.name)}</span>`).join('');
@@ -290,23 +296,23 @@ function upcomingList(list) {
 const progressText = it => { const { out, unwatched, nextAir } = it.d; return !out.length ? '' : it.d.seenCount && unwatched.length ? `${unwatched.length} left` : !unwatched.length && it.mine.status === 'watching' ? (nextAir ? `Caught up, next ${when(nextAir)}` : 'Caught up') : ''; };
 function allRow(it) {
   const { mine: m, show: s } = it;
-  return `<li class="wrap">${openBtn(it, `${title(s)}<span class="tagline"><span><strong>${L.STATUSES[m.status]}</strong></span>${progressText(it) ? `<span>${progressText(it)}</span>` : ''}</span>
+  return `<li class="wrap">${openBtn(it, `${title(s)}<span class="tagline"><span><strong>${L.STATUSES[m.status]}</strong></span>${m.rewatch ? again('To rewatch') : ''}${progressText(it) ? `<span>${progressText(it)}</span>` : ''}</span>
     <span class="tagline">${it.d.lastWatched ? `<span>Watched ${when(L.isoDate(new Date(it.d.lastWatched)))}</span>` : ''}${s.genres.length ? `<span>${esc(s.genres.slice(0, 3).join(', '))}</span>` : ''}${fromText(m)}${tagDots(m)}</span>${m.notes ? `<span class="small note">${esc(m.notes)}</span>` : ''}`)}${rowFace(it)}</li>`;
 }
 function todoRow(it) {
-  const { mine: m, show: s } = it;
+  const { mine: m, show: s } = it, seen = L.seenBefore(it);
   const facts = [s.genres.slice(0, 3).join(', '), it.d.out.length && plural(it.d.out.length, 'episode'), s.runtime && `${s.runtime} min`].filter(Boolean);
-  return `<li class="wrap">${openBtn(it, `${title(s)}<span class="tagline">${facts.map(x => `<span>${esc(x)}</span>`).join('')}${fromText(m)}${tagDots(m)}</span>${m.notes ? `<span class="small note">${esc(m.notes)}</span>` : ''}`)}
+  return `<li class="wrap ${seen ? 'seen' : ''}">${openBtn(it, `${title(s)}${seen ? again() : ''}<span class="tagline">${facts.map(x => `<span>${esc(x)}</span>`).join('')}${fromText(m)}${tagDots(m)}</span>${m.notes ? `<span class="small note">${esc(m.notes)}</span>` : ''}`)}
     ${rowFace(it)}</li>`;
 }
-const gridList = list => `<ul class="grid">${list.map(it => `<li><button type="button" data-a="show" data-id="${esc(it.id)}">${poster(it)}${title(it.show)}${marks(it.mine)}${set.tab === 'all' ? `<span class="small soft">${L.STATUSES[it.mine.status]}</span>` : ''}</button></li>`).join('')}</ul>`;
+const gridList = list => `<ul class="grid">${list.map(it => `<li class="${seenOnTodo(it) ? 'seen' : ''}"><button type="button" data-a="show" data-id="${esc(it.id)}">${poster(it)}${title(it.show)}${seenOnTodo(it) ? again() + marks(it.mine, set.showStars ? 'stars' : listFace(it.mine)) : marks(it.mine)}${set.tab === 'all' ? `<span class="small soft">${L.STATUSES[it.mine.status]}</span>` : ''}</button></li>`).join('')}</ul>`;
 
 /* ---------- sheets ---------- */
 let sheet = null;
 const dlg = $('#sheet');
 function openSheet(s) {
   if (sheet?.id) flushWho();
-  sheet = s; $('#sheetIn').innerHTML = ''; dlg.classList.toggle('short', s.kind === 'confirm');
+  sheet = s; $('#sheetIn').innerHTML = ''; dlg.classList.toggle('short', s.kind === 'confirm' || s.kind === 'menu');
   if (!dlg.open) dlg.showModal();
   dlg.append($('#toast'));
   renderSheet();
@@ -325,6 +331,33 @@ function renderSheet() {
   morph($('#sheetIn'), `<div class="sh"><h2>${esc(head)}</h2><button type="button" class="icon" data-a="close" aria-label="Close">${icon('x')}</button></div><div class="sb">${body}</div>${foot ? `<div class="sf">${foot}</div>` : ''}`);
 }
 const DONE = btn('close', 'Done', 'main');
+
+/* press and hold a show */
+const canRewatch = it => it.mine.status !== 'todo' && (L.seenBefore(it) || it.d.seenCount > 0);
+const setRewatch = (it, on) => act(it, m => { if (on) m.rewatch = true; else delete m.rewatch; }, `${it.show.name} ${on ? 'added to To watch for a rewatch' : 'taken off To watch'}`);
+function menuSheet(id) {
+  if (!items.has(id)) return;
+  openSheet({ kind: 'menu', id, view() {
+    const it = items.get(id); if (!it) { setTimeout(closeSheet); return ['', '', '']; }
+    const m = it.mine, opt = (a, label, cls = '') => `<button type="button" class="btn ${cls}" data-a="${a}">${label}</button>`;
+    return [it.show.name, `<div class="menu">${m.rewatch ? opt('mRewatched', 'I’ve rewatched it') + opt('mRewatch', 'Take off To watch') : canRewatch(it) ? opt('mRewatch', `${icon('again')}Add to To watch for a rewatch`, 'main') : ''}
+      ${opt('mOpen', 'Open')}
+      <div class="f" style="margin:10px 0"><span class="lab">Move to</span><div class="seg">${Object.entries(L.STATUSES).filter(([k]) => k !== m.status && !(k === 'todo' && canRewatch(it))).map(([k, v]) => `<button type="button" class="chip" data-a="mMove" data-v="${k}">${v}</button>`).join('')}</div></div>
+      ${opt('remove', m.status === 'todo' ? 'Remove from To watch' : 'Delete from the app', 'warn')}${m.status === 'todo' ? '<p class="small soft">It’s only on this list, so its note and bulbs go too.</p>' : ''}</div>`, btn('close', 'Cancel')];
+  } });
+}
+let holdTimer, holdAt, held = false;
+const holdId = t => t.closest?.('#list li, #matches li')?.querySelector('[data-id]')?.dataset.id;
+const endHold = () => clearTimeout(holdTimer);
+function hold(id) { endHold(); held = true; navigator.vibrate?.(15); menuSheet(id); }
+document.addEventListener('pointerdown', e => {
+  held = false; endHold(); const id = e.button === 0 && holdId(e.target); if (!id) return;
+  holdAt = [e.clientX, e.clientY]; holdTimer = setTimeout(() => hold(id), 500);
+});
+document.addEventListener('pointermove', e => { if (holdAt && Math.hypot(e.clientX - holdAt[0], e.clientY - holdAt[1]) > 10) endHold(); });
+for (const ev of ['pointerup', 'pointercancel', 'scroll']) addEventListener(ev, endHold, true);
+addEventListener('click', e => { if (held) { held = false; e.stopPropagation(); e.preventDefault(); } }, true); // lifting your finger isn't a tap
+document.addEventListener('contextmenu', e => { const id = holdId(e.target); if (!id) return; e.preventDefault(); if (!held) { menuSheet(id); endHold(); } }); // right-click, or the keyboard menu key
 
 /* one show */
 function showSheet(id) {
@@ -348,6 +381,7 @@ function showSheet(id) {
         <span class="small">${manual ? (s.status === 'Ended' ? 'Finished' : 'Still being made') : esc({ Running: 'Still running', Ended: 'Ended', 'To Be Determined': 'No word on another season', 'In Development': 'In development' }[s.status] || s.status)}${s.score ? `, ${s.score} out of 10 on TVmaze` : ''}</span>
         ${next ? `<strong>${next.own ? '' : `${esc(whatsOn(next))}: `}${fmt(next.date, { weekday: 'short' })}</strong>` : up.undated.length ? `<strong>Season ${up.undated[0]} coming, no date yet</strong>` : ''}</div></div>
       <div class="f"><span class="lab">List</span><div class="seg">${Object.entries(L.STATUSES).map(([k, v]) => `<button type="button" class="chip ${m.status === k ? 'inc' : ''}" data-a="status" data-v="${k}" aria-pressed="${m.status === k}">${v}</button>`).join('')}</div></div>
+      <div>${canRewatch(it) ? `<label class="set-row" style="margin:-10px 0 14px"><input type="checkbox" data-c="rewatch" ${m.rewatch ? 'checked' : ''}>On my To watch list for a rewatch</label>` : ''}</div>
       <div class="f"><span class="lab">${L.faceOf(m) === 'bulbs' ? 'How good a match' : 'My rating'}</span>${facePick(L.faceOf(m), m, ['bulb', 'rate', 'flip'], '', canFlip(m))}</div>
       <div class="f"><span class="lab">Tags</span>${tags.length ? `<div class="chips">${tags.map(t => `<button type="button" class="chip ${m.tags.includes(t.id) ? 'inc' : ''}" data-a="tag" data-v="${t.id}" aria-pressed="${m.tags.includes(t.id)}"><i class="dot" style="background:${colour(t.colour)}"></i>${esc(t.name)}</button>`).join('')}</div>` : ''}
         <form class="hstack" data-f="newTag"><input type="text" id="newTag" name="name" maxlength="40" placeholder="New tag" aria-label="New tag" autocomplete="off" data-reset="1"><button class="btn">Add tag</button></form></div>
@@ -410,7 +444,7 @@ function renderMatches() {
   const f = find, on = f.text.trim();
   const saved = on && !f.list ? L.sortItems([...items.values()].filter(i => L.nameHas(i.show.name, f.name)), [], []) : [];
   const found = (f.results || []).map((s, i) => ({ s, i, have: findTm(s.tvmazeId) })).filter(x => !saved.includes(x.have));
-  const savedRow = it => `<li>${openBtn(it, `${title(it.show)}<span class="small">${it.show.episodes.length ? `${plural(it.show.episodes.length, 'episode')}, ` : ''}<strong>${L.STATUSES[it.mine.status]}</strong></span>`)}</li>`;
+  const savedRow = it => `<li>${openBtn(it, `${title(it.show)}<span class="small">${it.show.episodes.length ? `${plural(it.show.episodes.length, 'episode')}, ` : ''}<strong>${L.STATUSES[it.mine.status]}</strong>${it.mine.rewatch ? ', to rewatch' : ''}</span>`)}</li>`;
   const status = f.list ? 'This looks like a list' : f.busy ? 'Searching…' : f.err ? `<span class="bad">${esc(f.err)}</span>` : f.results?.length || saved.length ? '' : 'TVmaze has nothing by that name';
   morph($('#matches'), !on ? '' : `<div class="panel"><p class="small soft" role="status">${status}</p>
     <ul class="rows">${f.list ? `<li><button type="button" class="open" data-a="addList"><span class="info"><span class="name">Add these ${f.list.rows.length} shows</span><span class="small soft">${esc(f.list.rows.map(r => r.title).join(', '))}</span></span></button></li>` : ''}
@@ -622,7 +656,7 @@ function readBackup(raw) { // rebuild every field, so a damaged or edited file c
     }), mine: L.newMine({
       status: L.STATUSES[m.status] ? m.status : 'watching', rating: Math.min(5, Math.max(0, num(m.rating) || 0)), tags: (Array.isArray(m.tags) ? m.tags : []).filter(t => tg.some(x => x.id === t)), from: L.parsePeople((Array.isArray(m.from) ? m.from : []).map(n => str(n, 60)).join(',')), notes: str(m.notes, 20000),
       bulbs: L.bulbsFrom(m), ...(['bulbs', 'stars'].includes(m.face) ? { face: m.face } : {}),
-      ...(m.pinned ? { pinned: true } : {}), recs: (Array.isArray(m.recs) ? m.recs : []).filter(r => typeof r?.who === 'string').map(r => ({ who: str(r.who, 60), bulbs: L.bulbsFrom({ bulbs: r.bulbs }), at: num(r.at) || Date.now() })), service: str(m.service, 100), watched: Object.fromEntries(Object.entries(m.watched || {}).filter(([, t]) => num(t) != null)),
+      ...(m.pinned ? { pinned: true } : {}), ...(m.rewatch ? { rewatch: true } : {}), recs: (Array.isArray(m.recs) ? m.recs : []).filter(r => typeof r?.who === 'string').map(r => ({ who: str(r.who, 60), bulbs: L.bulbsFrom({ bulbs: r.bulbs }), at: num(r.at) || Date.now() })), service: str(m.service, 100), watched: Object.fromEntries(Object.entries(m.watched || {}).filter(([, t]) => num(t) != null)),
       lastSet: okDate(m.lastSet), ownDate: okDate(m.ownDate), addedAt: num(m.addedAt) || Date.now(), ...(okPoster(m.poster) ? { poster: m.poster } : {}), ...(num(m.markAll) != null ? { markAll: m.markAll } : {})
     })
   }));
@@ -635,12 +669,12 @@ function mergeSettings(s) { // keep only settings this version understands
   // 'from' arrived in version 2, so switch it on for settings saved before that
   // and lightbulbs replaced priority in version 3
   const key = k => k === 'priority' ? 'bulbs' : k;
-  const keys = (list, defs, dflt) => Array.isArray(list) ? defs.map(f => f.key).filter(k => list.map(key).includes(k) || (k === 'from' && !(s.v >= 2))) : dflt;
+  const keys = (list, defs, dflt) => Array.isArray(list) ? defs.map(f => f.key).filter(k => list.map(key).includes(k) || (k === 'from' && !(s.v >= 2)) || (k === 'seen' && !(s.v >= 4))) : dflt;
   const strs = a => Array.isArray(a) ? a.filter(v => typeof v === 'string') : [];
   const grp = g => Object.hasOwn(L.GROUPS, g ?? '') ? g : '';
   const filt = f => ({ match: f?.match === 'any' ? 'any' : 'all', groups: Object.fromEntries(Object.entries(f?.groups || {}).filter(([k]) => L.filterDef(key(k))).map(([k, g]) => [key(k), { inc: strs(g?.inc).map(v => k === 'priority' ? L.bulbValue(v) : v), exc: strs(g?.exc).map(v => k === 'priority' ? L.bulbValue(v) : v), mode: g?.mode === 'all' ? 'all' : 'any' }])) });
   const sort = (r, dflt) => Array.isArray(r) ? r.filter(x => L.sortDef(key(x?.key))).map(x => ({ key: key(x.key), dir: x.dir === 'asc' ? 'asc' : 'desc' })) : dflt;
-  return { v: 3, tab: TABS[s.tab] ? s.tab : d.tab, layout: s.layout === 'grid' ? 'grid' : 'rows', upcomingTodo: !!s.upcomingTodo, tone: [1, 2, 3, 4, 5].includes(s.tone) ? s.tone : 0, showBulbs: s.showBulbs !== false, showStars: s.showStars !== false, lastCheck: num(s.lastCheck) || 0, lastBackup: num(s.lastBackup) || 0,
+  return { v: 4, tab: TABS[s.tab] ? s.tab : d.tab, layout: s.layout === 'grid' ? 'grid' : 'rows', upcomingTodo: !!s.upcomingTodo, tone: [1, 2, 3, 4, 5].includes(s.tone) ? s.tone : 0, showBulbs: s.showBulbs !== false, showStars: s.showStars !== false, lastCheck: num(s.lastCheck) || 0, lastBackup: num(s.lastBackup) || 0,
     filters: keys(s.filters, L.FILTERS, d.filters), sorts: keys(s.sorts, L.SORTS, d.sorts),
     tabs: Object.fromEntries(Object.keys(TABS).map(k => [k, { f: filt(s.tabs?.[k]?.f), sort: sort(s.tabs?.[k]?.sort, d.tabs[k].sort), group: grp(s.tabs?.[k]?.group) }])),
     views: (Array.isArray(s.views) ? s.views : []).filter(v => TABS[v?.tab] && /^[\w-]+$/.test(v.id)).map(v => ({ id: v.id, tab: v.tab, name: str(v.name, 40), f: filt(v.f), sort: sort(v.sort, []), group: grp(v.group) })),
@@ -783,6 +817,10 @@ const A = {
   season(e) { const n = Number(e.v); sheet.open.has(n) ? sheet.open.delete(n) : sheet.open.add(n); renderSheet(); },
   upTo(e) { const it = cur(), i = it.show.episodes.findIndex(x => String(x.id) === e.e), upto = new Set(it.show.episodes.slice(0, i + 1)); tick(it, it.d.unwatched.filter(x => upto.has(x)), true); },
   delSeason(e) { const it = cur(), n = Number(e.v), before = structuredClone(it.show); it.show.episodes = it.show.episodes.filter(x => x.s !== n); it.show.seasons = it.show.seasons.filter(x => x.n !== n); save(it); render(); renderSheet(); toast(`Season ${n} removed`, () => { it.show = before; save(it); render(); renderSheet(); }); },
+  mOpen() { const id = sheet.id; showSheet(id); },
+  mRewatch() { const it = cur(); closeSheet(); setRewatch(it, !it.mine.rewatch); },
+  mRewatched() { const it = cur(); closeSheet(); act(it, m => { delete m.rewatch; m.lastSet = today; }, `${it.show.name} rewatched`); },
+  mMove(e) { const it = cur(); closeSheet(); setStatus(it, e.v); },
   remove() { const it = cur(); items.delete(it.id); DB.delShow(it.id).catch(failed); closeSheet(); toast(`${it.show.name} removed`, () => { save(it); render(); }); },
   async refresh() { const it = cur(); toast('Updating…'); try { await refresh(it, true); toast('Up to date'); } catch { toast('TVmaze didn’t answer. Try again shortly.'); } },
   edit: () => editSheet(sheet.id), link: () => linkSheet(sheet.id),
@@ -851,6 +889,7 @@ const A = {
 const C = { // changes to fields
   ep(e, el) { const it = items.get(e.id); tick(it, epsOf(it, e.e), el.checked); },
   season(e, el) { const it = cur(), n = Number(e.v); tick(it, it.d.out.filter(x => x.s === n && (x.id in it.mine.watched) !== el.checked), el.checked); },
+  rewatch(e, el) { setRewatch(cur(), el.checked); },
   notes(e, el) { const it = cur(); if (it && it.mine.notes !== el.value) { it.mine.notes = el.value; save(it); } },
   person(e, el) { const [n] = L.parsePeople(el.value, people().filter(x => x !== e.v)); if (!n) { el.value = e.v; toast('A person needs a name. Use Remove to take them off.'); } else if (n !== e.v) renamePerson(e.v, n); },
   service(e, el) { const it = cur(); if (it) { it.mine.service = el.value.trim(); save(it); } },

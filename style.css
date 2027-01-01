@@ -130,6 +130,11 @@ dialog::backdrop{background:rgb(10 14 32/.6)}
 .rows>li.maybe,.rows>li.pinned{border:2px dotted var(--soft);border-radius:8px;margin:6px;padding:8px}
 .rows>li.pinned{border:2px solid var(--act);background:color-mix(in srgb,var(--act) 12%,var(--card))}
 .maybe .open,.pinned .open{gap:9px}.maybe>.icon,.pinned>.icon{width:34px;margin-left:-8px}.pin{color:var(--soft)}.pinned .pin{color:var(--act)}.pinned .pin svg{fill:currentColor}
+.rows>li.seen{background:color-mix(in srgb,var(--c1) 13%,var(--card));box-shadow:inset 5px 0 var(--c1)}
+.again{display:inline-flex;gap:5px;align-items:center;font-size:.84rem;font-weight:650}.again svg.i{width:16px;height:16px}
+.grid .seen .poster{outline:4px solid var(--c1);outline-offset:-4px}
+#list li,#matches li{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}#list img,#matches img{pointer-events:none}
+.menu{display:grid;gap:8px}.menu .btn{min-height:50px}
 .who{display:inline-flex;gap:4px;align-items:center}
 .pp{display:grid;gap:7px;min-width:0}.pp>div:empty{display:none}
 .chip.person{padding:0 0 0 10px;gap:0}.chip.person button{min-height:34px}.chip.person .off{width:36px;text-align:center;font-size:1.15rem}

@@ -86,6 +86,8 @@ export function epRange(eps) {
 }
 
 /* ---------- filters ---------- */
+// Finished at some point, whichever list it's on now.
+export const seenBefore = ({ mine: m, d }) => m.status === 'watched' || !!m.rewatch || (d.out.length > 0 && !d.unwatched.length) || (m.status === 'todo' && m.rating > 0);
 const orNone = v => v ? [v] : ['none'];
 export const FILTERS = [
   { key: 'tags', label: 'Tags', many: true, values: i => i.mine.tags.length ? i.mine.tags : ['none'] },
@@ -95,6 +97,7 @@ export const FILTERS = [
   { key: 'type', label: 'Type of show', values: i => orNone(i.show.type) },
   { key: 'rating', label: 'My rating', names: RATINGS, values: i => { const r = i.mine.rating; return [!r ? 'none' : r >= 5 ? 'r5' : r >= 4 ? 'r4' : r >= 3 ? 'r3' : r >= 2 ? 'r2' : 'r1']; } },
   { key: 'bulbs', label: 'Lightbulbs', names: BULBS, order: ['5', '4', '3', '2', '1', 'none'], values: i => [i.mine.bulbs ? String(i.mine.bulbs) : 'none'] },
+  { key: 'seen', label: 'Watched before', names: { yes: 'Watched before', no: 'Not watched yet' }, values: i => [seenBefore(i) ? 'yes' : 'no'] },
   { key: 'progress', label: 'Progress', names: PROGRESS, values: i => [i.d.progress] },
   { key: 'air', label: 'Still being made', names: AIR, values: i => orNone(i.show.status) },
   { key: 'service', label: 'Where I watch it', values: i => orNone(i.mine.service) },
