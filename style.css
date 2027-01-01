@@ -57,6 +57,9 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--act);flex:none;ma
 .count{margin:12px 0 8px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 .count .acts{display:flex;gap:16px}
 
+section.group>h2{margin:8px 0;font-size:1.25rem}
+.group h2 button{display:flex;align-items:center;gap:8px;width:100%;min-height:50px;padding:0 12px;background:var(--card);border-radius:8px;font:inherit;font-stretch:inherit}
+.group h2 .n{margin-left:auto;font-size:1rem;font-weight:500;font-stretch:100%}
 section>h2{font-size:1.375rem;margin:24px 0 8px}
 .rows{list-style:none;margin:0;padding:0;background:var(--card);border-radius:8px}
 .rows>li{display:flex;gap:12px;padding:10px 12px;align-items:center;border-top:1px solid var(--line);position:relative}

@@ -125,6 +125,14 @@ export function matches(item, f, enabled) {
   return !tests.length || (f.match === 'any' ? tests.some(Boolean) : tests.every(Boolean));
 }
 
+// Groups in name order, "none" last. A show with several genres appears under each. Order inside a group is kept.
+export const GROUPS = { genre: 'Genre', type: 'Type of show', from: 'Recommended by', network: 'Original channel', decade: 'Decade' };
+export function groupItems(items, key) {
+  const g = new Map();
+  for (const it of items) for (const v of filterDef(key).values(it)) (g.get(v) || g.set(v, []).get(v)).push(it);
+  return [...g].sort(([a], [b]) => (a === 'none') - (b === 'none') || a.localeCompare(b));
+}
+
 /* ---------- sorting ---------- */
 const plainTitle = s => s.toLowerCase().replace(/^(the|an|a)\s+/, '');
 export const SORTS = [
