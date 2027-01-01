@@ -34,7 +34,7 @@ const https = u => u ? u.replace(/^http:/, 'https:') : null;
 
 export const toShow = s => ({
   tvmazeId: s.id, name: s.name, year: s.premiered ? +s.premiered.slice(0, 4) : null, endYear: s.ended ? +s.ended.slice(0, 4) : null,
-  poster: https(s.image?.medium), network: s.webChannel?.name || s.network?.name || '', status: s.status || '', type: s.type || '',
+  poster: https(s.image?.medium), network: s.webChannel?.name || s.network?.name || '', web: s.webChannel?.name || '', status: s.status || '', type: s.type || '',
   genres: s.genres || [], language: s.language || '', runtime: s.averageRuntime || s.runtime || null, score: s.rating?.average || null,
   summary: text(s.summary), url: https(s.url), updated: s.updated || 0, episodes: [], seasons: [], fetchedAt: 0
 });

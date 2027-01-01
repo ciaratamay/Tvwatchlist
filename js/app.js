@@ -2,7 +2,7 @@ import * as L from './logic.js';
 import * as DB from './db.js';
 import * as TV from './tvmaze.js';
 
-const VERSION = '2027-01-01 v2'; // must match version.txt: when that file changes, open apps update themselves
+const VERSION = '2027-01-01 v3'; // must match version.txt: when that file changes, open apps update themselves
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const icon = n => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
@@ -12,14 +12,14 @@ const TABS = { new: 'New', upcoming: 'Upcoming', all: 'All shows', todo: 'To wat
 const DAY = 864e5;
 
 const defaults = () => ({
-  v: 5, tab: 'new', layout: 'rows', upcomingTodo: false, showBulbs: true, showStars: true, lastCheck: 0, lastBackup: 0,
+  v: 6, tab: 'new', layout: 'rows', upcomingTodo: false, showBulbs: true, showStars: true, lastCheck: 0, lastBackup: 0,
   filters: L.FILTERS.filter(f => !f.off).map(f => f.key), sorts: L.SORTS.filter(s => !s.off).map(s => s.key),
   tabs: {
     new: { f: L.newFilter(), sort: [{ key: 'newest', dir: 'desc' }] },
     upcoming: { f: L.newFilter(), sort: [] },
     all: { f: L.newFilter(), sort: [{ key: 'lastWatched', dir: 'desc' }] },
     todo: { f: L.newFilter(), sort: [{ key: 'bulbs', dir: 'desc' }, { key: 'added', dir: 'desc' }] }
-  }, views: [], open: {}, custom: []
+  }, views: [], open: {}, custom: [], offPlatforms: []
 });
 let set = defaults(), tags = [], faces = [],  items = new Map(), today = L.isoDate(new Date());
 const expanded = new Set();
@@ -236,7 +236,7 @@ function renderTools() {
   const others = act.filter(([k]) => !(k === 'tags' && quick.length));
   morph($('#tools'), `<div class="tools">
     ${btn('filters', act.length ? `Filter (${act.length})` : 'Filter')}
-    ${kd === 'upcoming' ? '' : btn('sorts', rule ? `Sort: ${esc(L.sortDef(rule.key).label)}` : 'Sort')}
+    ${kd === 'upcoming' ? '' : btn('sorts', rule ? `Sort: ${esc(rule.dir === 'desc' && L.sortDef(rule.key).flipped || L.sortDef(rule.key).label)}` : 'Sort')}
   </div>
   <div>${kd === 'upcoming' ? `<label class="set-row"><input type="checkbox" data-c="upTodo" ${look().upcomingTodo ? 'checked' : ''}>Include To watch shows (${[...items.values()].filter(i => i.mine.status === 'todo' && isComing(i)).length})</label>` : ''}</div>
   ${views.length ? `<div class="chips row" aria-label="Saved views">${views.map(v => `<button type="button" class="chip" data-a="useView" data-id="${v.id}">${esc(v.name)}</button>`).join('')}</div>` : ''}
@@ -565,15 +565,21 @@ async function shrink(file) {
 /* filters and sorting */
 function filterSheet() {
   const tab = set.tab, t = set.tabs[tab];
-  openSheet({ view() {
+  openSheet({ sub: new Set(['from', 'platform'].filter(k => t.f.groups[k]?.inc.length || t.f.groups[k]?.exc.length)), view() {
     const pool = [...items.values()].filter(i => inTab(i, tab));
     const groups = tabFilters(tab).map(k => {
       const def = L.filterDef(k), g = t.f.groups[k];
       const present = new Set([...pool.flatMap(def.values), ...(g ? [...g.inc, ...g.exc] : []), ...(k === 'tags' ? tags.map(x => x.id) : [])]);
       const known = k === 'tags' ? [...tags.map(x => x.id), 'none'] : def.order || (def.names ? Object.keys(def.names) : [...present].filter(v => v !== 'none').sort().concat('none'));
       const vals = [...known.filter(v => def.always || present.has(v)), ...[...present].filter(v => !known.includes(v) && (g?.inc.includes(v) || g?.exc.includes(v)))];
+      if (k === 'platform') for (const off of set.offPlatforms) if (vals.includes(off)) vals.splice(vals.indexOf(off), 1);
       if (!vals.length) return '';
-      return `<div class="f"><div class="hstack" style="justify-content:space-between"><span class="lab" style="font-weight:650">${def.label}</span>${def.many && g?.inc.length > 1 ? `<button type="button" class="link small" data-a="mode" data-k="${k}">${g.mode === 'all' ? 'Has all of these' : 'Has any of these'}</button>` : ''}</div><div class="chips">${vals.map(v => chip(k, v, g)).join('')}</div></div>`;
+      const chips = `<div class="chips">${vals.map(v => chip(k, v, g)).join('')}</div>`, mode = def.many && g?.inc.length > 1 ? `<button type="button" class="link small" data-a="mode" data-k="${k}">${g.mode === 'all' ? 'Has all of these' : 'Has any of these'}</button>` : '';
+      if (k === 'from' || k === 'platform') { // a sub-menu, closed until you want it
+        const on = this.sub.has(k), n = (g?.inc.length || 0) + (g?.exc.length || 0);
+        return `<div class="f sub"><button type="button" class="subh" data-a="sub" data-v="${k}" aria-expanded="${on}"><span>${def.label}</span><span class="soft small">${n ? `${n} chosen` : vals.filter(v => v !== 'none').length}</span>${icon(on ? 'down' : 'right')}</button>${on ? `<div class="subb">${mode}${chips}</div>` : ''}</div>`;
+      }
+      return `<div class="f"><div class="hstack" style="justify-content:space-between"><span class="lab" style="font-weight:650">${def.label}</span>${mode}</div>${chips}</div>`;
     }).join('');
     const views = set.views.filter(v => v.tab === tab);
     return [`Filter ${nameOf(tab)}`, `<p class="soft small" style="margin-bottom:14px">Tap once to show only those. Tap again to hide them. A third tap clears it.</p>
@@ -598,6 +604,7 @@ function sortSheet() {
 }
 
 /* settings */
+const platforms = () => [...new Set([...items.values()].map(L.platformOf).filter(Boolean))].sort((a, b) => a.localeCompare(b));
 function settingsSheet(jump) {
   openSheet({ kind: 'settings', view() {
     const all = [...items.values()], eps = all.reduce((n, i) => n + i.d.seenCount, 0), mins = all.reduce((n, i) => n + i.d.seenCount * (i.show.runtime || 0), 0);
@@ -610,7 +617,7 @@ function settingsSheet(jump) {
       <h3>Your own tabs</h3><p class="soft">Each keeps its own filters, sorting, grouping and layout.</p>
       ${set.custom.map(c => `<div class="set-row"><input type="text" id="ct${c.id}" data-c="tabName" data-v="${c.id}" value="${esc(c.name)}" maxlength="24" aria-label="Tab name"><span class="small soft" style="white-space:nowrap">from ${TABS[c.base]}</span><button type="button" class="link small" data-a="tabDel" data-v="${c.id}" aria-label="Delete tab ${esc(c.name)}">Delete</button></div>`).join('')}
       <form data-f="newTab" style="margin-top:8px"><div class="two"><div class="f" style="margin-bottom:10px"><label for="ntName">New tab name</label><input type="text" id="ntName" name="name" maxlength="24" required autocomplete="off"></div><div class="f" style="margin-bottom:10px"><label for="ntBase">Starts from</label><select id="ntBase" name="base">${Object.entries(TABS).map(([k, v]) => `<option value="${k}" ${k === 'all' ? 'selected' : ''}>${v}</option>`).join('')}</select></div></div><button class="btn">Add tab</button></form>
-      <h3 id="custom">Filters to show</h3>${L.FILTERS.map(f => `<label class="set-row"><input type="checkbox" data-c="useFilter" data-v="${f.key}" ${set.filters.includes(f.key) ? 'checked' : ''}>${f.label}</label>`).join('')}
+      <h3 id="custom">Filters to show</h3>${L.FILTERS.map(f => `<label class="set-row"><input type="checkbox" data-c="useFilter" data-v="${f.key}" ${set.filters.includes(f.key) ? 'checked' : ''}>${f.label}</label>${f.key === 'platform' ? `<div class="subset">${set.filters.includes('platform') ? platforms().map(n => `<label class="set-row"><input type="checkbox" data-c="usePlatform" data-v="${esc(n)}" ${set.offPlatforms.includes(n) ? '' : 'checked'}>${esc(n)}</label>`).join('') : ''}</div>` : ''}`).join('')}
       <h3>Sorts to show</h3>${L.SORTS.map(f => `<label class="set-row"><input type="checkbox" data-c="useSort" data-v="${f.key}" ${set.sorts.includes(f.key) ? 'checked' : ''}>${f.label}</label>`).join('')}
       <h3>Tags</h3>${tags.map(t => `<div class="set-row"><button type="button" class="icon" data-a="tagColour" data-v="${t.id}" aria-label="Change colour of ${esc(t.name)}"><i class="dot" style="width:20px;height:20px;background:${colour(t.colour)}"></i></button><input type="text" id="tn${t.id}" data-c="tagName" data-v="${t.id}" value="${esc(t.name)}" maxlength="40" aria-label="Tag name"><span class="small soft">${all.filter(i => i.mine.tags.includes(t.id)).length}</span><button type="button" class="link small" data-a="tagDel" data-v="${t.id}" aria-label="Delete tag ${esc(t.name)}">Delete</button></div>`).join('')}
       <form class="hstack" data-f="setNewTag" style="margin-top:8px"><input type="text" id="setNewTag" name="name" maxlength="40" placeholder="New tag" aria-label="New tag" autocomplete="off" data-reset="1"><button class="btn">Add tag</button></form>
@@ -667,7 +674,7 @@ function readBackup(raw) { // rebuild every field, so a damaged or edited file c
   const tg = (Array.isArray(b.tags) ? b.tags : []).filter(t => t && /^[\w-]+$/.test(t.id)).map(t => ({ id: t.id, name: str(t.name, 40), colour: t.colour | 0 }));
   const shows = b.shows.filter(x => x?.show?.name && x.mine).map(({ id, show: s, mine: m }) => ({
     id: str(String(id), 60), show: blankShow({
-      tvmazeId: num(s.tvmazeId), name: str(s.name, 300), year: num(s.year), endYear: num(s.endYear), poster: okPoster(s.poster), network: str(s.network, 200), status: str(s.status, 40), type: str(s.type, 60),
+      tvmazeId: num(s.tvmazeId), name: str(s.name, 300), year: num(s.year), endYear: num(s.endYear), poster: okPoster(s.poster), network: str(s.network, 200), ...(typeof s.web === 'string' ? { web: str(s.web, 200) } : {}), status: str(s.status, 40), type: str(s.type, 60),
       genres: (Array.isArray(s.genres) ? s.genres : []).map(g => str(g, 60)).filter(Boolean), language: str(s.language, 60), runtime: num(s.runtime), score: num(s.score), summary: str(s.summary, 20000),
       url: /^https:\/\/(www\.)?tvmaze\.com\//.test(s.url) ? s.url : null, updated: num(s.updated) || 0, fetchedAt: num(s.fetchedAt) || 0,
       episodes: (Array.isArray(s.episodes) ? s.episodes : []).filter(e => e && /^[\w.-]+$/.test(String(e.id))).map(e => ({ id: e.id, s: num(e.s) || 1, e: num(e.e), name: str(e.name, 400), date: okDate(e.date), ...(e.out ? { out: true } : {}) })),
@@ -687,8 +694,8 @@ function mergeSettings(s) { // keep only settings this version understands
   const d = defaults(); if (!s || typeof s !== 'object') return d;
   // 'from' arrived in version 2, so switch it on for settings saved before that
   // and lightbulbs replaced priority in version 3
-  const key = k => k === 'priority' ? 'bulbs' : k;
-  const keys = (list, defs, dflt) => Array.isArray(list) ? defs.map(f => f.key).filter(k => list.map(key).includes(k) || (k === 'from' && !(s.v >= 2)) || (k === 'seen' && !(s.v >= 4)) || (k === 'score' && !(s.v >= 5))) : dflt;
+  const key = k => k === 'priority' ? 'bulbs' : k === 'service' ? 'platform' : k; // platform took over from "where I watch it" in version 6
+  const keys = (list, defs, dflt) => Array.isArray(list) ? defs.map(f => f.key).filter(k => list.map(key).includes(k) || (k === 'from' && !(s.v >= 2)) || (k === 'seen' && !(s.v >= 4)) || (k === 'score' && !(s.v >= 5)) || (k === 'platform' && !(s.v >= 6)) || (k === 'genre' && defs === L.SORTS && !(s.v >= 6))) : dflt;
   const strs = a => Array.isArray(a) ? a.filter(v => typeof v === 'string') : [];
   const grp = g => Object.hasOwn(L.GROUPS, g ?? '') ? g : '';
   const filt = f => ({ match: f?.match === 'any' ? 'any' : 'all', groups: Object.fromEntries(Object.entries(f?.groups || {}).filter(([k]) => L.filterDef(key(k))).map(([k, g]) => [key(k), { inc: strs(g?.inc).map(v => k === 'priority' ? L.bulbValue(v) : v), exc: strs(g?.exc).map(v => k === 'priority' ? L.bulbValue(v) : v), mode: g?.mode === 'all' ? 'all' : 'any' }])) });
@@ -697,8 +704,8 @@ function mergeSettings(s) { // keep only settings this version understands
   const isTab = k => Object.hasOwn(TABS, k ?? '') || mine.some(c => c.id === k);
   const looks = x => ({ layout: x?.layout === 'grid' ? 'grid' : 'rows', showBulbs: x?.showBulbs !== false, showStars: x?.showStars !== false, upcomingTodo: !!x?.upcomingTodo });
   const one = (k, base) => ({ f: filt(s.tabs?.[k]?.f), sort: sort(s.tabs?.[k]?.sort, d.tabs[base].sort), group: grp(s.tabs?.[k]?.group), showHidden: !!s.tabs?.[k]?.showHidden });
-  return { v: 5, custom: mine, tab: isTab(s.tab) ? s.tab : d.tab, layout: s.layout === 'grid' ? 'grid' : 'rows', upcomingTodo: !!s.upcomingTodo, tone: [1, 2, 3, 4, 5].includes(s.tone) ? s.tone : 0, showBulbs: s.showBulbs !== false, showStars: s.showStars !== false, lastCheck: num(s.lastCheck) || 0, lastBackup: num(s.lastBackup) || 0,
-    filters: keys(s.filters, L.FILTERS, d.filters), sorts: keys(s.sorts, L.SORTS, d.sorts),
+  return { v: 6, offPlatforms: strs(s.offPlatforms), custom: mine, tab: isTab(s.tab) ? s.tab : d.tab, layout: s.layout === 'grid' ? 'grid' : 'rows', upcomingTodo: !!s.upcomingTodo, tone: [1, 2, 3, 4, 5].includes(s.tone) ? s.tone : 0, showBulbs: s.showBulbs !== false, showStars: s.showStars !== false, lastCheck: num(s.lastCheck) || 0, lastBackup: num(s.lastBackup) || 0,
+    filters: keys(s.filters, L.FILTERS, d.filters), sorts: keys(s.sorts, L.SORTS, d.sorts).filter(k => s.v >= 6 || k !== 'from'),
     tabs: Object.fromEntries([...Object.keys(TABS).map(k => [k, one(k, k)]), ...mine.map(c => [c.id, { ...one(c.id, c.base), ...looks(s.tabs?.[c.id]) }])]),
     views: (Array.isArray(s.views) ? s.views : []).filter(v => isTab(v?.tab) && /^[\w-]+$/.test(v.id)).map(v => ({ id: v.id, tab: v.tab, name: str(v.name, 40), f: filt(v.f), sort: sort(v.sort, []), group: grp(v.group) })),
     open: Object.fromEntries(Object.entries(s.open && typeof s.open === 'object' ? s.open : {}).map(([k, v]) => [k, strs(v)])) };
@@ -830,6 +837,7 @@ const A = {
   group(e) { tabSet().group = e.v; redraw(); },
   fold(e) { const k = `${set.tab}:${groupOf(set.tab)}`, o = openGroups(set.tab); set.open[k] = o.includes(e.v) ? o.filter(v => v !== e.v) : [...o, e.v]; saveSet(); renderList(); $(`#list [data-a=fold][data-v="${CSS.escape(e.v)}"]`)?.focus({ preventScroll: true }); },
   foldAll(e) { set.open[`${set.tab}:${groupOf(set.tab)}`] = e.v ? L.groupItems(visible(), groupOf(set.tab)).map(g => g[0]) : []; saveSet(); renderList(); $('#list [data-a=foldAll]')?.focus({ preventScroll: true }); },
+  sub(e) { sheet.sub.has(e.v) ? sheet.sub.delete(e.v) : sheet.sub.add(e.v); renderSheet(); },
   match(e) { tabSet().f.match = e.v; redraw(); },
   clear() { tabSet().f = L.newFilter(); redraw(); }, clearF() { tabSet().f = L.newFilter(); redraw(); },
   useView(e) { const v = set.views.find(x => x.id === e.id); tabSet().f = structuredClone(v.f); tabSet().sort = structuredClone(v.sort); tabSet().group = v.group || ''; redraw(); toast(`Showing ${v.name}`); },
@@ -942,7 +950,12 @@ const C = { // changes to fields
     it.mine.lastSet = v; for (const k in it.mine.watched) if (it.mine.watched[k] >= end) it.mine.watched[k] = 0; save(it);
   },
   sortKey(e, el) { const r = tabSet().sort.find(x => x.key === e.v); r.key = el.value; r.dir = L.sortDef(el.value).first || 'desc'; redraw(); },
-  useFilter(e, el) { set.filters = L.FILTERS.map(f => f.key).filter(k => k === e.v ? el.checked : set.filters.includes(k)); saveSet(); },
+  useFilter(e, el) { set.filters = L.FILTERS.map(f => f.key).filter(k => k === e.v ? el.checked : set.filters.includes(k)); saveSet(); renderSheet(); },
+  usePlatform(e, el) { // a platform you've hidden can't go on filtering out of sight
+    set.offPlatforms = set.offPlatforms.filter(n => n !== e.v); if (!el.checked) set.offPlatforms.push(e.v);
+    if (!el.checked) for (const x of [...Object.values(set.tabs), ...set.views]) { const g = x.f.groups.platform; if (g) { g.inc = g.inc.filter(v => v !== e.v); g.exc = g.exc.filter(v => v !== e.v); } }
+    saveSet();
+  },
   useSort(e, el) { set.sorts = L.SORTS.map(f => f.key).filter(k => k === e.v ? el.checked : set.sorts.includes(k)); saveSet(); },
   showBulbs(e, el) { look().showBulbs = el.checked; redraw(); }, showStars(e, el) { look().showStars = el.checked; redraw(); }, showHidden(e, el) { tabSet().showHidden = el.checked; redraw(); },
   upTodo(e, el) { look().upcomingTodo = el.checked; redraw(); },

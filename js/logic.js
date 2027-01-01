@@ -5,7 +5,7 @@ export const BULBS = { 5: '5 bulbs', 4: '4 bulbs', 3: '3 bulbs', 2: '2 bulbs', 1
 const PROGRESS = { unstarted: 'Not started', partway: 'Part way', caughtup: 'Caught up' };
 const AIR = { Running: 'Still running', Ended: 'Ended', 'To Be Determined': 'Awaiting news', 'In Development': 'In development' };
 const RATINGS = { r5: '5 stars', r4: '4 to 4½', r3: '3 to 3½', r2: '2 to 2½', r1: 'Under 2', none: 'Not rated' };
-const LENGTHS = { a: 'Under 30 min', b: '30 to 44 min', c: '45 to 59 min', d: '60 min or more', none: 'Unknown' };
+const LENGTHS = { a: 'Short (under 30 min)', b: '30 to 44 min', c: '45 to 59 min', d: '60 min or more', none: 'Unknown' };
 
 const pad = n => String(n).padStart(2, '0');
 export const isoDate = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -93,6 +93,10 @@ export function epRange(eps) {
 }
 
 /* ---------- filters ---------- */
+// Where you said you watch it, or else the streaming service TVmaze lists it under. Shows saved before "web" was kept are matched by name.
+const STREAMERS = new Set(['Netflix', 'Prime Video', 'Apple TV', 'Disney+', 'Hulu', 'HBO Max', 'Max', 'Paramount+', 'Paramount+ with Showtime', 'Peacock', 'BBC iPlayer', 'BBC Three', 'ITVX', 'Channel 4 Streaming', 'RTÉ Player', 'Now', 'NOW', 'Discovery+', 'discovery+', 'AMC+', 'Shudder', 'BritBox', 'Acorn TV', 'Crunchyroll', 'YouTube', 'YouTube Premium', 'MUBI', 'Stan', 'Binge', 'Crave', 'Viaplay', 'SkyShowtime', 'MGM+', 'Tubi', 'The Roku Channel', 'ARD Mediathek', 'France tv slash', 'CuriosityStream', 'iQIYI', 'Viki', 'Youku', 'Tencent QQ']);
+const SAME = { 'apple tv+': 'Apple TV', 'apple tv plus': 'Apple TV', 'amazon prime video': 'Prime Video', 'amazon prime': 'Prime Video', amazon: 'Prime Video', 'disney plus': 'Disney+', 'paramount plus': 'Paramount+', netflix: 'Netflix', iplayer: 'BBC iPlayer', 'rte player': 'RTÉ Player' };
+export const platformOf = ({ show: s, mine: m }) => { const n = (m.service || (s.web ?? (STREAMERS.has(s.network) ? s.network : '')) || '').trim(); return SAME[n.toLowerCase()] || n; };
 // Finished at some point, whichever list it's on now.
 export const seenBefore = ({ mine: m, d }) => m.status === 'watched' || !!m.rewatch || (d.out.length > 0 && !d.unwatched.length) || (m.status === 'todo' && m.rating > 0);
 const orNone = v => v ? [v] : ['none'];
@@ -107,11 +111,11 @@ export const FILTERS = [
   { key: 'type', label: 'Type of show', values: i => orNone(i.show.type) },
   { key: 'rating', label: 'My rating', names: RATINGS, values: i => { const r = i.mine.rating; return [!r ? 'none' : r >= 5 ? 'r5' : r >= 4 ? 'r4' : r >= 3 ? 'r3' : r >= 2 ? 'r2' : 'r1']; } },
   { key: 'bulbs', label: 'Lightbulbs', names: BULBS, order: ['5', '4', '3', '2', '1', 'none'], values: i => [i.mine.bulbs ? String(i.mine.bulbs) : 'none'] },
-  { key: 'seen', label: 'Watched before', names: { yes: 'Watched before', no: 'Not watched yet' }, values: i => [seenBefore(i) ? 'yes' : 'no'] },
+  { key: 'seen', label: 'Watched or not', always: true, names: { no: 'Unwatched', part: 'Part way', yes: 'Watched' }, order: ['no', 'part', 'yes'], values: i => [seenBefore(i) ? 'yes' : i.d.seenCount ? 'part' : 'no'] },
   { key: 'progress', label: 'Progress', names: PROGRESS, values: i => [i.d.progress] },
   { key: 'air', label: 'Still being made', names: AIR, values: i => orNone(i.show.status) },
-  { key: 'service', label: 'Where I watch it', values: i => orNone(i.mine.service) },
-  { key: 'length', label: 'Episode length', names: LENGTHS, values: i => { const r = i.show.runtime; return [!r ? 'none' : r < 30 ? 'a' : r < 45 ? 'b' : r < 60 ? 'c' : 'd']; } },
+  { key: 'platform', label: 'Streaming platform', values: i => orNone(platformOf(i)) },
+  { key: 'length', label: 'Episode length', always: true, names: LENGTHS, values: i => { const r = i.show.runtime; return [!r ? 'none' : r < 30 ? 'a' : r < 45 ? 'b' : r < 60 ? 'c' : 'd']; } },
   { key: 'decade', label: 'Decade', values: i => [i.show.year ? `${Math.floor(i.show.year / 10) * 10}s` : 'none'] },
   { key: 'network', label: 'Original channel', off: true, values: i => orNone(i.show.network) },
   { key: 'language', label: 'Language', off: true, values: i => orNone(i.show.language) }
@@ -153,8 +157,9 @@ export const SORTS = [
   { key: 'newest', label: 'Newest episode out', desc: 'newest first', asc: 'oldest first', get: i => i.d.newest },
   { key: 'rating', label: 'My rating', desc: 'highest first', asc: 'lowest first', get: i => i.mine.rating || null },
   { key: 'bulbs', label: 'Lightbulbs', desc: 'most first', asc: 'fewest first', get: i => i.mine.bulbs || null },
-  { key: 'title', label: 'Title', desc: 'Z to A', asc: 'A to Z', first: 'asc', get: i => plainTitle(i.show.name) },
-  { key: 'from', label: 'Who recommended it', desc: 'Z to A', asc: 'A to Z', first: 'asc', get: i => i.mine.from?.[0]?.toLowerCase() || null },
+  { key: 'title', label: 'A to Z', desc: 'Z first', asc: 'A first', flipped: 'Z to A', first: 'asc', get: i => plainTitle(i.show.name) },
+  { key: 'genre', label: 'Genre', desc: 'Z to A', asc: 'A to Z', first: 'asc', get: i => i.show.genres?.length ? i.show.genres.join(' ').toLowerCase() : null },
+  { key: 'from', label: 'Who recommended it', desc: 'Z to A', asc: 'A to Z', first: 'asc', off: true, get: i => i.mine.from?.[0]?.toLowerCase() || null },
   { key: 'added', label: 'Date added', desc: 'newest first', asc: 'oldest first', get: i => i.mine.addedAt },
   { key: 'year', label: 'Year it started', desc: 'newest first', asc: 'oldest first', get: i => i.show.year || null },
   { key: 'nextAir', label: 'Next air date', desc: 'furthest first', asc: 'soonest first', first: 'asc', get: i => i.d.nextAir },
