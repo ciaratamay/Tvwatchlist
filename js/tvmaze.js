@@ -39,7 +39,7 @@ export const toShow = s => ({
   summary: text(s.summary), url: https(s.url), updated: s.updated || 0, episodes: [], seasons: [], fetchedAt: 0
 });
 export async function searchShows(q) {
-  return (await call('/search/shows?q=' + encodeURIComponent(q), true)).map(r => toShow(r.show));
+  return (await call('/search/shows?q=' + encodeURIComponent(q), true)).map(r => ({ ...toShow(r.show), weight: r.show.weight || 0 }));
 }
 export async function loadShow(id, urgent) {
   const [s, seasons] = await Promise.all([call(`/shows/${id}?embed=episodes`, urgent), call(`/shows/${id}/seasons`, urgent)]);

@@ -155,10 +155,27 @@ export function parsePeople(text, known = []) {
 }
 
 /* ---------- pasted lists ---------- */
-const YEAR = /\(\s*((?:19|20)\d\d)\b[^)]*\)/;
+const YEAR = /\((?:[^()]*?\D)??((?:19|20)\d\d)\b[^)]*\)/; // (2013), (2002–2008), (UK, 2013)
 const clean = s => s.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\*\*|__|`/g, '').replace(/(^|\s)[*_]([^*_]+)[*_](?=\W|$)/g, '$1$2').trim();
 const tidyTitle = s => clean(s).replace(/^["“'‘]+(?=.*["”'’][\s.,:;]*$)/, '').replace(/["”][\s.,:;]*$/, '').replace(/[\s:;,–—-]+$/, '').trim();
 
+// Where the title stops and the description starts: at the first colon or dash that isn't part of the title.
+function titleEnd(s) {
+  const marks = [...s.matchAll(/:\s+|\s[–—-]\s+|\s*—\s*/g)];
+  for (let i = 0; i < marks.length; i++) {
+    const m = marks[i], after = s.slice(m.index + m[0].length);
+    if (!m.index) continue;
+    if (m[0][0] === ':') {
+      if (after.split(/\s+/).length <= 5) continue;            // "Star Trek: Picard"
+      const n = marks[i + 1], part = n && /^:|^\s/.test(n[0]) ? s.slice(m.index + m[0].length, n.index) : '';
+      const words = part.split(/\s+/).filter(Boolean);           // "Suburra: Blood on Rome: From the creators of…"
+      if (words.length && words.length <= 5 && words.every(w => /^[\p{Lu}\d]/u.test(w) || /^(a|an|and|at|by|de|for|in|la|of|on|the|to)$/.test(w))) continue;
+    }
+    return { at: m.index, len: m[0].length };
+  }
+  const y = s.match(YEAR);
+  return y && y.index ? { at: y.index + y[0].length, len: 0 } : { at: s.length, len: 0 };
+}
 function splitTitle(raw) {
   let s = raw.trim();
   const bold = s.match(/^(?:\*\*|__)(.+?)(?:\*\*|__)(.*)$/);
@@ -166,21 +183,17 @@ function splitTitle(raw) {
   if (bold) { title = bold[1]; rest = bold[2]; }
   else {
     s = clean(s);
-    const y = s.match(YEAR);
-    const dash = s.match(/\s[–—-]\s|\s*—\s*/);
-    if (y && y.index > 0 && (!dash || y.index < dash.index)) { title = s.slice(0, y.index + y[0].length); rest = s.slice(y.index + y[0].length); }
-    else if (dash && dash.index > 0) { title = s.slice(0, dash.index); rest = s.slice(dash.index + dash[0].length); }
-    else {
-      const c = s.indexOf(': ');
-      // "Star Trek: Picard" is a title; "Dark: a German time-travel mystery about..." is a title and a note.
-      if (c > 0 && s.slice(c + 2).split(/\s+/).length > 5) { title = s.slice(0, c); rest = s.slice(c + 2); }
-      else { title = s; rest = ''; }
-    }
+    const cut = titleEnd(s);
+    title = s.slice(0, cut.at); rest = s.slice(cut.at + cut.len);
   }
-  const y = title.match(YEAR) || rest.match(/^\s*\(\s*((?:19|20)\d\d)\b[^)]*\)/);
+  const y = title.match(YEAR) || rest.match(/^\s*\((?:[^()]*?\D)??((?:19|20)\d\d)\b[^)]*\)/);
   const year = y ? Number(y[1]) : null;
   if (y) { title = title.replace(YEAR, ''); rest = rest.replace(y[0], ''); }
-  return { title: tidyTitle(title), year, note: clean(rest).replace(/^[\s:;,.–—-]+/, '').trim() };
+  let note = clean(rest).replace(/^[\s:;,.–—-]+/, '').trim(), alt = '';
+  // What's left in brackets is another name, "(Le Bureau des Légendes)", or a remark about seasons, which goes in the note.
+  const b = clean(title).match(/^(.+?)\s*\(([^()]+)\)\s*:?$/);
+  if (b) { title = b[1]; if (/^(seasons?|series|s)\s*\d/i.test(b[2])) note = `${b[2]}. ${note}`.trim(); else if (b[2].length > 3) alt = b[2].trim(); }
+  return { title: tidyTitle(title), alt, year, note };
 }
 
 export function parseList(text) {
@@ -189,8 +202,8 @@ export function parseList(text) {
   lines = lines.map(l => l.slice(Number.isFinite(indent) ? indent : 0));
   const rows = [];
   let skipped = 0;
-  if (lines.length === 1 && lines[0].includes(',') && !/\*\*|\s[–—-]\s/.test(lines[0]))
-    lines = lines[0].replace(/,\s*and\s+/i, ', ').split(',').filter(s => s.trim());
+  if (lines.length === 1 && lines[0].includes(',') && !/\*\*|\s[–—-]\s/.test(lines[0]) && !titleEnd(lines[0]).len) // commas in a description don't make it a list
+    lines = lines[0].replace(/,\s*and\s+/i, ', ').split(/,(?![^(]*\))/).filter(s => s.trim());
   lines.forEach((line, i) => {
     let s = line.trim();
     if (/^#{1,6}\s/.test(s) || /^[-*_=|:\s]+$/.test(s)) return;
@@ -227,10 +240,11 @@ export function parseList(text) {
 const norm = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, 'and').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 export const nameHas = (name, text) => { const n = norm(name), words = norm(text).split(' ').filter(Boolean); return words.length > 0 && words.every(w => n.includes(w)); };
 export const sameName = (a, b) => norm(a) === norm(b);
+// Same-named shows: the one most people follow comes first.
 // Search results arrive best match first; prefer exact title and year over that order.
-export function rankResults(results, title, year) {
-  const t = norm(title);
-  const score = (r, i) => (norm(r.name) === t ? 100 : 0) + (year && r.year ? (r.year === year ? 80 : Math.abs(r.year - year) === 1 ? 40 : -30) : 0) - i;
+export function rankResults(results, title, year, alt) {
+  const t = norm(title), a = alt ? norm(alt) : null;
+  const score = (r, i) => (norm(r.name) === t || norm(r.name) === a ? 100 + (r.weight || 0) / 5 : 0) + (year && r.year ? (r.year === year ? 80 : Math.abs(r.year - year) === 1 ? 40 : -30) : 0) - i;
   return results.map((r, i) => ({ r, n: score(r, i) })).sort((a, b) => b.n - a.n).map(x => x.r);
 }
 

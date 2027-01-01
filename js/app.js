@@ -262,7 +262,7 @@ const progressText = it => { const { out, unwatched, nextAir } = it.d; return !o
 function allRow(it) {
   const { mine: m, show: s } = it;
   return `<li>${openBtn(it, `${title(s)}<span class="tagline"><span><strong>${L.STATUSES[m.status]}</strong></span>${stars(m.rating)}${progressText(it) ? `<span>${progressText(it)}</span>` : ''}</span>
-    <span class="tagline">${it.d.lastWatched ? `<span>Watched ${when(L.isoDate(new Date(it.d.lastWatched)))}</span>` : ''}${s.genres.length ? `<span>${esc(s.genres.slice(0, 3).join(', '))}</span>` : ''}${fromText(m)}${tagDots(m)}</span>`)}</li>`;
+    <span class="tagline">${it.d.lastWatched ? `<span>Watched ${when(L.isoDate(new Date(it.d.lastWatched)))}</span>` : ''}${s.genres.length ? `<span>${esc(s.genres.slice(0, 3).join(', '))}</span>` : ''}${fromText(m)}${tagDots(m)}</span>${m.notes ? `<span class="small note">${esc(m.notes)}</span>` : ''}`)}</li>`;
 }
 function todoRow(it) {
   const { mine: m, show: s } = it, p = m.priority || 0;
@@ -323,7 +323,7 @@ function showSheet(id) {
         <form class="hstack" data-f="newTag"><input type="text" id="newTag" name="name" maxlength="40" placeholder="New tag" aria-label="New tag" autocomplete="off" data-reset="1"><button class="btn">Add tag</button></form></div>
       <div class="f"><span class="lab">Priority</span><div class="seg">${[3, 2, 1, 0].map(p => `<button type="button" class="chip ${(m.priority || 0) === p ? 'inc' : ''}" data-a="prio" data-v="${p}" aria-pressed="${(m.priority || 0) === p}">${L.PRIORITIES[p]}</button>`).join('')}</div></div>
       <div class="f"><label for="from">Recommended by</label><input type="text" id="from" list="people" data-c="from" value="${esc((m.from || []).join(', '))}" placeholder="Separate names with commas" autocomplete="off">${peopleList()}</div>
-      <div class="f"><label for="notes">Notes</label><textarea id="notes" rows="3" data-c="notes">${esc(m.notes)}</textarea></div>
+      <div class="f"><label for="notes">Personal note</label><textarea id="notes" rows="5" data-c="notes">${esc(m.notes)}</textarea></div>
       <div class="two"><div class="f"><label for="service">Where I watch it</label><input type="text" id="service" list="services" data-c="service" value="${esc(m.service)}" autocomplete="off"><datalist id="services">${[...new Set([...items.values()].map(i => i.mine.service).filter(Boolean))].map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>
       <div class="f"><label for="lastSet">Last watched</label><input type="date" id="lastSet" max="${today}" data-c="lastSet" value="${d.lastWatched ? L.isoDate(new Date(d.lastWatched)) : ''}"></div></div>
       <div class="f"><label for="ownDate">Next season date, if you know it and it’s not shown</label><input type="date" id="ownDate" data-c="ownDate" value="${esc(m.ownDate || '')}"></div>
@@ -355,12 +355,20 @@ function typed(text) {
   find.busy = true; renderMatches();
   findTimer = setTimeout(runFind, 350);
 }
+async function lookFor({ title, alt, year }) { // tries the other name too if the first has no exact match
+  let r = await TV.searchShows(title);
+  if (alt && !r.some(x => L.sameName(x.name, title) || L.sameName(x.name, alt))) {
+    const more = await TV.searchShows(alt);
+    r = [...more, ...r.filter(x => !more.some(m => m.tvmazeId === x.tvmazeId))];
+  }
+  return L.rankResults(r, title, year, alt);
+}
 async function runFind() {
   const list = L.parseList(find.text), one = list.rows.length === 1 ? list.rows[0] : { title: find.text.trim().replace(/\s+/g, ' ').slice(0, 200), year: null, note: '' };
   if (!one.title || (find.list && /\n/.test(find.text.trim()))) return;
   const mine = find.token = {};
   Object.assign(find, { busy: true, err: '', name: one.title, year: one.year, note: one.note }); renderMatches();
-  try { const r = await TV.searchShows(one.title); if (find.token !== mine) return; find.results = L.rankResults(r, one.title, one.year); }
+  try { const r = await lookFor(one); if (find.token !== mine) return; find.results = r; }
   catch { if (find.token !== mine) return; find.results = null; find.err = navigator.onLine ? 'TVmaze didn’t answer. Try again in a moment, or add it by name below.' : 'You’re offline, so only the name can be added for now.'; }
   find.busy = false;
   // "Severance, The Bear" is two shows, but "Love, Victor" is one: it's a list only if no show has the whole text as its name.
@@ -381,10 +389,11 @@ function renderMatches() {
     ${f.busy || f.list ? '' : `<li><button type="button" class="open" data-a="choose" data-v="-1"><span class="info"><span class="name">Add “${esc(f.name)}” by name only</span><span class="small soft">For shows that aren’t listed. You can fill in the details yourself.</span></span></button></li>`}</ul></div>`);
 }
 function confirmSheet(show, note) {
-  openSheet({ kind: 'confirm', show, note, from: '', view() {
+  openSheet({ kind: 'confirm', show, note: note || '', from: '', view() {
     const s = this.show;
     return ['Add this show?', `<div class="hero">${poster({ show: s })}<div class="info" style="align-content:start">${title(s)}${[s.network, s.genres.join(', ')].filter(Boolean).map(x => `<span class="small">${esc(x)}</span>`).join('')}${s.summary ? `<span class="small soft note" style="-webkit-line-clamp:4">${esc(s.summary)}</span>` : ''}</div></div>
       <div class="f"><label for="aFrom">Recommended by (optional)</label><input type="text" id="aFrom" list="people" data-i="from" value="${esc(this.from)}" ${NOFILL}>${peopleList()}</div>
+      <div class="f"><label for="aNote">Personal note (optional)</label><textarea id="aNote" rows="2" data-i="note">${esc(this.note)}</textarea></div>
       <div class="f" style="margin:0"><span class="lab">Add to</span><div class="picks">${['todo', 'watching', 'watched'].map(k => btn('confirmAdd', L.STATUSES[k], '', `data-v="${k}"`)).join('')}</div></div>`, btn('close', 'Cancel')];
   } });
 }
@@ -417,22 +426,22 @@ function pasteView(s) {
   const opts = `
     <div class="f"><span class="lab">Priority for all of them</span><div class="seg">${[3, 2, 1, 0].map(p => `<button type="button" class="chip ${s.priority === p ? 'inc' : ''}" data-a="pPrio" data-v="${p}" aria-pressed="${s.priority === p}">${L.PRIORITIES[p]}</button>`).join('')}</div></div>
     <div class="f"><span class="lab">Tags for all of them</span><div class="chips">${tags.map(t => `<button type="button" class="chip ${s.tags.includes(t.id) ? 'inc' : ''}" data-a="pTag" data-v="${t.id}" aria-pressed="${s.tags.includes(t.id)}">${esc(t.name)}</button>`).join('')}</div><form class="hstack" data-f="pNewTag"><input type="text" id="pNewTag" name="name" maxlength="40" placeholder="New tag" aria-label="New tag" autocomplete="off" data-reset="1"><button class="btn">Add tag</button></form></div>`;
-  const n = s.rows.filter(r => r.on).length, upd = s.rows.filter(r => r.have && rowFrom(s, r).trim()).length, left = s.rows.filter(r => r.state === 'wait').length;
+  const n = s.rows.filter(r => r.on).length, upd = s.rows.filter(r => r.have && (rowFrom(s, r).trim() || r.note.trim())).length, left = s.rows.filter(r => r.state === 'wait').length;
   return [`Add ${plural(s.rows.length, 'show')}?`, `<p class="soft" style="margin-bottom:12px">${left ? `Looking up ${s.rows.length - left + 1} of ${s.rows.length}…` : 'Change any that matched the wrong show.'}${s.skipped ? ` Skipped ${plural(s.skipped, 'line')} that didn’t look like a title.` : ''}</p>
     <div class="f"><span class="lab">Add to</span>${segStatus(s.status)}</div>
     <div class="f"><label for="pFrom">Who recommended these?</label><input type="text" id="pFrom" list="people" data-i="from" value="${esc(s.from)}" placeholder="Leave empty if nobody did" autocomplete="off">${peopleList()}<span class="small soft">Fills in every show below. Change any that came from someone else.</span></div>
     <ul class="rows" style="margin-bottom:20px">${s.rows.map((r, i) => { const m = r.results?.[r.pick]; return `<li class="wrap"><input type="checkbox" data-c="pOn" data-v="${i}" ${r.on ? 'checked' : ''} ${r.have ? 'disabled' : ''} aria-label="Add ${esc(r.title)}">${poster({ show: m || { name: r.title } })}<span class="info">
       <span class="hstack"><input type="text" id="pt${i}" data-c="pTitle" data-v="${i}" value="${esc(r.title)}" aria-label="Title to look up"></span>
       ${r.state === 'wait' ? '<span class="small soft">Looking up…</span>' : r.state === 'fail' ? '<span class="small bad">Couldn’t reach TVmaze. It’ll be added by name only.</span>' : r.results.length ? `<select id="ps${i}" data-c="pPick" data-v="${i}" aria-label="Match for ${esc(r.title)}">${r.results.map((x, j) => `<option value="${j}" ${j === r.pick ? 'selected' : ''}>${esc(x.name)}${x.year ? ` (${x.year})` : ''}${x.network ? `, ${esc(x.network)}` : ''}</option>`).join('')}<option value="-1" ${r.pick < 0 ? 'selected' : ''}>None of these, add by name only</option></select>` : '<span class="small">Not on TVmaze. It’ll be added by name only.</span>'}
-      ${r.have ? `<span class="small">Already in ${L.STATUSES[r.have]}. Only the recommendation will be added.</span>` : ''}<span class="hstack small"><label for="pf${i}">From</label><input type="text" id="pf${i}" list="people" data-i="rowFrom" data-v="${i}" value="${esc(rowFrom(s, r))}" aria-label="Who recommended ${esc(r.title)}" autocomplete="off"></span>${r.note ? `<span class="small soft note">${esc(r.note)}</span>` : ''}</span></li>`; }).join('')}</ul>${opts}`,
-    btn('close', 'Cancel', 'left') + btn('pAdd', left ? 'Looking up…' : n || !upd ? `Add ${n} to ${L.STATUSES[s.status]}` : 'Save recommendations', 'main', left || !(n || upd) ? 'disabled' : '')];
+      ${r.have ? `<span class="small">Already in ${L.STATUSES[r.have]}. Your note and who recommended it will be added to it.</span>` : ''}<span class="hstack small"><label for="pf${i}">From</label><input type="text" id="pf${i}" list="people" data-i="rowFrom" data-v="${i}" value="${esc(rowFrom(s, r))}" aria-label="Who recommended ${esc(r.title)}" autocomplete="off"></span><label class="small" for="pn${i}">Personal note</label><textarea id="pn${i}" rows="3" class="small" data-i="rowNote" data-v="${i}">${esc(r.note)}</textarea></span></li>`; }).join('')}</ul>${opts}`,
+    btn('close', 'Cancel', 'left') + btn('pAdd', left ? 'Looking up…' : n || !upd ? `Add ${n} to ${L.STATUSES[s.status]}` : `Update ${plural(upd, 'show')}`, 'main', left || !(n || upd) ? 'disabled' : '')];
 }
 const rowFrom = (s, r) => r.from ?? s.from; // a show follows the whole list until you edit it
 async function lookupRow(s, r) {
   r.state = 'wait'; r.have = null; const mine = r.token = {};
   if (sheet === s) renderSheet();
   try {
-    const found = L.rankResults(await TV.searchShows(r.title), r.title, r.year).slice(0, 8);
+    const found = (await lookFor(r)).slice(0, 8);
     if (r.token !== mine) return;
     const two = !found.length && r.title.split(/\s+and\s+/i); // "Slow Horses and The Bear" at the end of a sentence
     if (two?.length === 2 && s.rows) {
@@ -693,16 +702,17 @@ const A = {
   pAdd() {
     const s = sheet, base = Date.now(), rows = s.rows.filter(r => r.on);
     let noted = 0;
-    for (const r of s.rows) { // already have it: just note who recommended it
+    for (const r of s.rows) { // already have it: add to its note and who recommended it, never overwrite
       if (!r.have) continue;
       const m = r.results?.[r.pick], it = m ? findTm(m.tvmazeId) : [...items.values()].find(i => i.show.name.toLowerCase() === r.title.toLowerCase());
       const who = names(rowFrom(s, r)).filter(n => !it?.mine.from?.includes(n));
-      if (it && who.length) { it.mine.from = [...(it.mine.from || []), ...who]; save(it); noted++; }
+      const note = r.note.trim(), more = it && note && !it.mine.notes.includes(note);
+      if (it && (who.length || more)) { it.mine.from = [...(it.mine.from || []), ...who]; if (more) it.mine.notes = [it.mine.notes.trim(), note].filter(Boolean).join('\n\n'); save(it); noted++; }
     }
     // First in your list counts as newest, so "Date added" keeps the pasted order.
-    const added = rows.map((r, i) => addShow(r.results?.[r.pick] || blankShow({ name: r.title, year: r.year }), { status: s.status, priority: s.priority, tags: [...s.tags], notes: r.note || '', from: names(rowFrom(s, r)), addedAt: base + rows.length - i }));
+    const added = rows.map((r, i) => addShow(r.results?.[r.pick] || blankShow({ name: r.title, year: r.year }), { status: s.status, priority: s.priority, tags: [...s.tags], notes: r.note.trim(), from: names(rowFrom(s, r)), addedAt: base + rows.length - i }));
     resetAdd(); closeSheet(); fetchNew(added);
-    toast([added.length && `${plural(added.length, 'show')} added`, noted && `recommendation noted on ${plural(noted, 'show')} you already had`].filter(Boolean).join(', ') || 'Nothing to add');
+    toast([added.length && `${plural(added.length, 'show')} added`, noted && `${plural(noted, 'show')} you already had updated`].filter(Boolean).join(', ') || 'Nothing to add');
   },
   personDel(e) { const had = [...items.values()].filter(i => i.mine.from?.includes(e.v)).map(i => [i, [...i.mine.from]]); renamePerson(e.v, null); toast(`${e.v} removed`, () => { for (const [i, f] of had) { i.mine.from = f; save(i); } redraw(); }); },
   posterPick() { pickFile('image/*', async f => { const s = sheet; try { s.poster = await shrink(f); renderKeepForm(); } catch { toast('That picture couldn’t be read. Try a JPG or PNG.'); } }); },
@@ -752,7 +762,7 @@ const C = { // changes to fields
   tagName(e, el) { const t = tags.find(x => x.id === e.v), v = el.value.trim(); if (!t) return; if (!v || tags.some(x => x !== t && x.name.toLowerCase() === v.toLowerCase())) { el.value = t.name; toast(v ? 'You already have a tag with that name.' : 'A tag needs a name.'); return; } t.name = v; saveTags(); },
   expInc(e, el) { sheet.inc[e.v] = el.checked; },
   pOn(e, el) { sheet.rows[e.v].on = el.checked; renderSheet(); }, pPick(e, el) { const r = sheet.rows[e.v]; r.pick = Number(el.value); markHave(r); renderSheet(); },
-  pTitle(e, el) { const r = sheet.rows[e.v], v = el.value.trim(); if (v && v !== r.title) { r.title = v; r.year = null; lookupRow(sheet, r); } }
+  pTitle(e, el) { const r = sheet.rows[e.v], v = el.value.trim(); if (v && v !== r.title) { r.title = v; r.year = null; r.alt = ''; lookupRow(sheet, r); } }
 };
 const F = { // forms
   newTag(d) { const t = makeTag(d.name); if (t) act(cur(), m => { if (!m.tags.includes(t.id)) m.tags = [...m.tags, t.id]; }); },
@@ -797,6 +807,8 @@ document.addEventListener('input', e => {
     sheet.from = t.value;
     sheet.rows?.forEach((r, i) => { if (r.from == null) { const f = document.getElementById(`pf${i}`); if (f) f.value = t.value; } }); pasteButton();
   } else if (t.dataset.i === 'rowFrom') { sheet.rows[t.dataset.v].from = t.value; pasteButton(); }
+  else if (t.dataset.i === 'rowNote') { sheet.rows[t.dataset.v].note = t.value; pasteButton(); }
+  else if (t.dataset.i === 'note') sheet.note = t.value;
   else if (t.dataset.i === 'find') { const s = sheet; s.q = t.value; clearTimeout(findTimer); findTimer = setTimeout(() => { if (sheet === s) doSearch(s); }, 350); }
 });
 document.addEventListener('error', e => { // a poster that won't load becomes a plain tile
