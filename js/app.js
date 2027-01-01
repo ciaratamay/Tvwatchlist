@@ -3,7 +3,7 @@ import * as DB from './db.js';
 import * as TV from './tvmaze.js';
 import * as ST from './tmdb.js';
 
-const VERSION = '2027-01-01 v9'; // must match version.txt: when that file changes, open apps update themselves
+const VERSION = '2027-01-01 v10'; // must match version.txt: when that file changes, open apps update themselves
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const icon = n => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
@@ -13,7 +13,7 @@ const TABS = { live: 'Live', watching: 'Watching', todo: 'To watch', all: 'All s
 const DAY = 864e5;
 
 const defaults = () => ({
-  v: 8, tab: 'live', layout: 'rows', upcomingTodo: false, showBulbs: true, showStars: true, lastCheck: 0, lastBackup: 0,
+  v: 9, tab: 'live', layout: 'rows', upcomingTodo: true, showBulbs: true, showStars: true, lastCheck: 0, lastBackup: 0,
   filters: L.FILTERS.filter(f => !f.off).map(f => f.key), sorts: L.SORTS.filter(s => !s.off).map(s => s.key),
   tabs: {
     live: { f: L.newFilter(), sort: [] },
@@ -155,7 +155,7 @@ const fetchNew = async list => { for (const it of list) if (!it.show.fetchedAt &
 const blankShow = o => ({ tvmazeId: null, name: '', year: null, endYear: null, poster: null, network: '', status: 'Ended', type: '', genres: [], language: '', runtime: null, score: null, summary: '', url: null, updated: 0, episodes: [], seasons: [], fetchedAt: 0, ...o });
 
 /* ---------- which shows are on each tab ---------- */
-const isComing = it => it.d.upcoming.dated.length > 0 || it.d.upcoming.undated.length > 0;
+const isComing = it => !!it.d.today || it.d.upcoming.dated.length > 0 || it.d.upcoming.undated.length > 0;
 /* Your own tabs: { id, name, base }. Each works like the tab it starts from, with its own filters, sorting, grouping and layout. */
 const custom = id => set.custom.find(c => c.id === id);
 const kind = tab => custom(tab)?.base || tab;
@@ -177,11 +177,12 @@ function visible(tab = set.tab) {
 }
 function upcomingRows(list) {
   const monday = L.addDays(today, -((L.parseISO(today).getDay() + 6) % 7));
-  const w1 = L.addDays(monday, 7), w2 = L.addDays(monday, 14);
-  const g = { 'This week': [], 'Next week': [], Later: [], 'Renewed, no date yet': [] };
+  const tomorrow = L.addDays(today, 1), w1 = L.addDays(monday, 7), w2 = L.addDays(monday, 14);
+  const g = { Today: [], Tomorrow: [], 'This week': [], 'Next week': [], Later: [], 'Renewed, no date yet': [] };
   for (const it of list) {
     const { dated, undated } = it.d.upcoming, later = dated.filter(x => x.date >= w2);
-    for (const x of dated) if (x.date < w2) g[x.date < w1 ? 'This week' : 'Next week'].push({ it, ...x });
+    if (it.d.today) g.Today.push({ it, ...it.d.today });
+    for (const x of dated) if (x.date === tomorrow || x.date < w2) g[x.date === tomorrow ? 'Tomorrow' : x.date < w1 ? 'This week' : 'Next week'].push({ it, ...x });
     if (later.length) g.Later.push({ it, ...later[0], then: later.length - 1, until: later.at(-1).date });
     for (const season of undated) g['Renewed, no date yet'].push({ it, season });
   }
@@ -331,7 +332,7 @@ function episodeRow(it, eps, { live } = {}) {
   const links = [n > 1 && `<button type="button" class="link small" data-a="expand" data-id="${id}" aria-expanded="${open}">${open ? 'Show less' : live ? `${n - 1} more new` : `${n - 1} more to watch`}</button>`,
     n > 1 && open && `<button type="button" class="link small" data-a="tickAll" data-id="${id}" ${live ? 'data-k="fresh"' : ''}>Mark all ${n} watched</button>`,
     live && m.status !== 'watching' && `<button type="button" class="link small" data-a="toWatching" data-id="${id}">Add to Watching</button>`].filter(Boolean);
-  return `<li class="wrap ${live && todo ? (m.pinned ? 'pinned' : 'maybe') : ''}">${openBtn(it, `${title(it.show)}<span>${L.epCode(e)} ${esc(e.name)}</span><span class="tagline">${live && e.e === 1 ? '<span class="flag">New season</span>' : ''}<span>${e.date ? `Out ${when(e.date)}` : 'Out now'}</span>${live && n > 1 && last.date !== e.date ? `<span>Latest ${when(last.date)}</span>` : ''}${onText(it)}${live ? '' : fromText(m) + tagDots(m)}</span>`)}
+  return `<li class="wrap ${live && todo ? (m.pinned ? 'pinned' : 'maybe') : ''}">${openBtn(it, `${title(it.show)}${live ? `<span>${L.epCode(e)} ${esc(e.name)}</span>` : `<strong class="at">${onEpisode(it)}</strong>${e.name && !/^(episode \d+|tba|tbd)$/i.test(e.name) ? `<span class="small">${esc(e.name)}</span>` : ''}`}<span class="tagline">${live ? '' : `<span>${plural(it.d.seasons, 'season')}</span>`}${live && e.e === 1 ? '<span class="flag">New season</span>' : ''}<span>${e.date ? `Out ${when(e.date)}` : 'Out now'}</span>${live && n > 1 && last.date !== e.date ? `<span>Latest ${when(last.date)}</span>` : ''}${onText(it)}${live ? '' : fromText(m) + tagDots(m)}</span>`)}
     <button type="button" class="tick" data-a="tick" data-id="${id}" data-e="${e.id}" aria-label="Mark ${esc(it.show.name)} ${L.epCode(e)} watched">${icon('check')}</button>
     ${links.length ? `<div class="more">${open && n > 1 ? `<ul class="eps">${eps.slice(1, 31).map(x => `<li><label><input type="checkbox" data-c="ep" data-id="${id}" data-e="${x.id}"><span class="t">${L.epCode(x)} ${esc(x.name)}</span></label><span class="small soft">${x.date ? when(x.date) : ''}</span></li>`).join('')}</ul>${n > 31 ? `<p class="small soft">And ${n - 31} more. Open the show to see them all.</p>` : ''}` : ''}<span class="hstack" style="gap:18px;flex-wrap:wrap">${links.join('')}</span></div>` : ''}${live ? '' : rowFace(it)}</li>`;
 }
@@ -347,23 +348,31 @@ function upcomingList(list) {
     const d = r.date && L.parseISO(r.date);
     const todo = r.it.mine.status === 'todo', pin = todo && r.it.mine.pinned;
     const row = (it, inner) => !todo ? openBtn(it, inner) : `<button type="button" class="open" data-a="pin" data-id="${esc(it.id)}" data-v="${r.date || r.season}" aria-pressed="${!!pin}" aria-label="${pin ? 'Unpin' : 'Pin'} ${esc(it.show.name)}">${poster(it)}<span class="info">${inner}</span><span class="pin">${icon('pin')}</span></button><button type="button" class="icon" data-a="show" data-id="${esc(it.id)}" aria-label="Open ${esc(it.show.name)}">${icon('right')}</button>`;
-    return `<li class="${pin ? 'pinned' : todo ? 'maybe' : ''}">${d ? `<span class="date"><b>${d.getDate()}</b><span class="small">${h.includes('week') ? d.toLocaleDateString('en-IE', { weekday: 'short' }) : d.toLocaleDateString('en-IE', { month: 'short' })}${d.getFullYear() !== +today.slice(0, 4) && !h.includes('week') ? `<br>${d.getFullYear()}` : ''}</span></span>` : ''}
-      ${row(r.it, `${title(r.it.show)}<span>${esc(whatsOn(r))}</span><span class="tagline">${todo ? '<span><strong>To watch</strong></span>' : ''}${r.premiere ? '<span class="flag">Season start</span>' : ''}${r.finale ? '<span class="flag fin">Season finale</span>' : ''}${freshNews(r.it) && r.season === r.it.mine.news.season ? '<span class="flag fresh">Date just announced</span>' : ''}${r.then ? `<span>then ${r.then} more to ${fmt(r.until)}</span>` : ''}${onText(r.it)}</span>`)}</li>`;
+    const near = h !== 'Later';
+    return `<li class="${pin ? 'pinned' : todo ? 'maybe' : ''}">${d ? `<span class="date"><b>${d.getDate()}</b><span class="small">${near ? d.toLocaleDateString('en-IE', { weekday: 'short' }) : d.toLocaleDateString('en-IE', { month: 'short' })}${d.getFullYear() !== +today.slice(0, 4) && !near ? `<br>${d.getFullYear()}` : ''}</span></span>` : ''}
+      ${row(r.it, `${title(r.it.show)}<span>${esc(whatsOn(r))}${aheadText(r)}</span><span class="tagline">${todo ? '<span><strong>To watch</strong></span>' : ''}${r.premiere ? '<span class="flag">Season start</span>' : ''}${r.finale ? '<span class="flag fin">Season finale</span>' : ''}${freshNews(r.it) && r.season === r.it.mine.news.season ? '<span class="flag fresh">Date just announced</span>' : ''}${r.then ? `<span>then ${r.then} more to ${fmt(r.until)}</span>` : ''}${onText(r.it)}</span>`)}</li>`;
   }).join('')}</ul></section>`).join('');
 }
+const seasonsText = d => d.out.length ? `${plural(d.seasons, 'season')}, ${plural(d.out.length, 'episode')}` : 'Not out yet';
+function onEpisode({ show, d }) { // where you are in it
+  const e = d.on; if (!e) return '';
+  const n = Math.max(show.seasons.find(s => s.n === e.s)?.count || 0, show.episodes.filter(x => x.s === e.s).length);
+  return `Season ${e.s}, episode ${e.e ?? '?'}${e.e && n >= e.e ? ` of ${n}` : ''}`;
+}
+const aheadText = r => { const n = ['watching', 'todo'].includes(r.it.mine.status) ? L.aheadOf(r.it, r) : 0; return n ? ` <span class="soft">(${plural(n, 'episode')} ahead)</span>` : ''; };
 const progressText = it => { const { out, unwatched, nextAir, fresh } = it.d; return !out.length ? '' : it.mine.status === 'watched' && fresh.length ? `${fresh.length} new to watch` : it.d.seenCount && unwatched.length ? `${unwatched.length} left` : !unwatched.length && it.mine.status === 'watching' ? (nextAir ? `Caught up, next ${when(nextAir)}` : 'Caught up') : ''; };
 function allRow(it) {
   const { mine: m, show: s } = it;
-  return `<li class="wrap">${openBtn(it, `${title(s)}<span class="tagline">${kind(set.tab) === 'watching' ? '' : `<span><strong>${L.STATUSES[m.status]}</strong></span>`}${m.rewatch ? again('To rewatch') : ''}${progressText(it) ? `<span>${progressText(it)}</span>` : ''}</span>
+  return `<li class="wrap">${openBtn(it, `${title(s)}${kind(set.tab) === 'watching' && onEpisode(it) ? `<strong class="at">${onEpisode(it)}</strong>` : ''}<span class="tagline">${kind(set.tab) === 'watching' ? it.d.out.length ? `<span>${plural(it.d.seasons, 'season')}</span>` : '' : `<span><strong>${L.STATUSES[m.status]}</strong></span>`}${m.rewatch ? again('To rewatch') : ''}${progressText(it) ? `<span>${progressText(it)}</span>` : ''}</span>
     <span class="tagline">${it.d.lastWatched ? `<span>Watched ${when(L.isoDate(new Date(it.d.lastWatched)))}</span>` : ''}${s.genres.length ? `<span>${esc(s.genres.slice(0, 3).join(', '))}</span>` : ''}${onText(it)}${fromText(m)}${tagDots(m)}</span>${m.notes ? `<span class="small note">${esc(m.notes)}</span>` : ''}`)}${rowFace(it)}</li>`;
 }
 function todoRow(it) {
   const { mine: m, show: s } = it, seen = L.seenBefore(it);
-  const facts = [s.genres.slice(0, 3).join(', '), it.d.out.length && plural(it.d.out.length, 'episode'), s.runtime && `${s.runtime} min`].filter(Boolean);
+  const facts = [s.genres.slice(0, 3).join(', '), it.d.out.length && seasonsText(it.d), s.runtime && `${s.runtime} min`].filter(Boolean);
   return `<li class="wrap ${seen ? 'seen' : ''}">${openBtn(it, `${title(s)}${seen ? again() : ''}<span class="tagline">${facts.map(x => `<span>${esc(x)}</span>`).join('')}${onText(it)}${fromText(m)}${tagDots(m)}</span>${m.notes ? `<span class="small note">${esc(m.notes)}</span>` : ''}`)}
     ${rowFace(it)}</li>`;
 }
-const gridList = list => `<ul class="grid">${list.map(it => `<li class="${seenOnTodo(it) ? 'seen' : ''}"><button type="button" data-a="show" data-id="${esc(it.id)}">${poster(it)}${title(it.show)}${seenOnTodo(it) ? again() : ''}${marks(it.mine)}${kind(set.tab) === 'all' ? `<span class="small soft">${L.STATUSES[it.mine.status]}</span>` : ''}</button></li>`).join('')}</ul>`;
+const gridList = list => `<ul class="grid">${list.map(it => `<li class="${seenOnTodo(it) ? 'seen' : ''}"><button type="button" data-a="show" data-id="${esc(it.id)}">${poster(it)}${title(it.show)}${kind(set.tab) === 'watching' && it.d.on ? `<span class="small">${L.epCode(it.d.on)}, ${plural(it.d.seasons, 'season')}</span>` : ''}${seenOnTodo(it) ? again() : ''}${marks(it.mine)}${kind(set.tab) === 'all' ? `<span class="small soft">${L.STATUSES[it.mine.status]}</span>` : ''}</button></li>`).join('')}</ul>`;
 
 /* ---------- sheets ---------- */
 let sheet = null;
@@ -437,7 +446,7 @@ function showSheet(id) {
     const { show: s, mine: m, d } = it, manual = !s.tvmazeId;
     const nums = [...new Set([...s.episodes.map(e => e.s), ...s.seasons.map(x => x.n)])].sort((a, b) => a - b);
     const up = d.upcoming, next = up.dated[0];
-    const facts = [s.type, s.genres.join(', '), s.runtime && `${s.runtime} min`, s.year && `${s.year}${s.endYear ? ` to ${s.endYear}` : ''}`].filter(Boolean);
+    const facts = [d.out.length && seasonsText(d), s.type, s.genres.join(', '), s.runtime && `${s.runtime} min`, s.year && `${s.year}${s.endYear ? ` to ${s.endYear}` : ''}`].filter(Boolean);
     const seasons = nums.map(n => {
       const eps = s.episodes.filter(e => e.s === n), out = d.out.filter(e => e.s === n), seen = eps.filter(e => e.id in m.watched).length, open = this.open.has(n);
       const info = s.seasons.find(x => x.n === n), full = out.length > 0 && out.every(e => e.id in m.watched);
@@ -526,12 +535,15 @@ const canStar = st => st === 'watching' || st === 'watched'; // not for somethin
 function confirmSheet(show, note) {
   openSheet({ kind: 'confirm', show, note: note || '', from: [], status: '', bulbs: 0, rating: 0, view() {
     const s = this.show, st = this.status;
-    return ['Add this show?', `<div class="hero">${poster({ show: s })}<div class="info" style="align-content:start">${title(s)}${[s.network, s.genres.join(', ')].filter(Boolean).map(x => `<span class="small">${esc(x)}</span>`).join('')}${s.summary ? `<span class="small soft note" style="-webkit-line-clamp:4">${esc(s.summary)}</span>` : ''}</div></div>
+    return ['Add this show?', `<div class="hero">${poster({ show: s })}<div class="info" style="align-content:start">${title(s)}${this.count ? `<strong class="at">${this.count}</strong>` : ''}${[s.network, s.genres.join(', ')].filter(Boolean).map(x => `<span class="small">${esc(x)}</span>`).join('')}${s.summary ? `<span class="small soft note" style="-webkit-line-clamp:4">${esc(s.summary)}</span>` : ''}</div></div>
       <div class="f"><span class="lab">Add to</span><div class="picks two2">${['todo', 'watching', 'paused', 'watched'].map(k => `<button type="button" class="btn ${st === k ? 'main' : ''}" data-a="addTo" data-v="${k}" aria-pressed="${st === k}">${L.STATUSES[k]}</button>`).join('')}</div></div>
       <div>${st ? `<div class="f"><span class="lab">How good a match (optional)</span>${bulbPick(this.bulbs, 'addBulbs')}</div>` : ''}${canStar(st) ? `<div class="f"><span class="lab">My rating (optional)</span>${starPick(this.rating, 'addStars')}</div>` : ''}</div>
       <div class="f"><label for="who-all">Recommended by (optional)</label>${peoplePick('all', 'Recommended by')}</div>
       <div class="f" style="margin:0"><label for="aNote">Personal note (optional)</label><textarea id="aNote" rows="2" data-i="note">${esc(this.note)}</textarea></div>`, btn('close', 'Cancel', 'left') + btn('confirmAdd', st ? `Add to ${L.STATUSES[st]}` : 'Choose a list', 'main', st ? '' : 'disabled')];
   } });
+  if (!show.tvmazeId) return;
+  const s = sheet; s.count = 'Counting seasons…'; renderSheet();
+  TV.loadShow(show.tvmazeId, true).then(x => { s.full = x; s.count = seasonsText(L.derive(x, L.newMine({}), today)); }, () => { s.count = ''; }).then(() => { if (sheet === s) renderSheet(); });
 }
 function reviewList(list) {
   const s = { kind: 'review', status: 'todo', from: [], tags: [], bulbs: 0, skipped: list.skipped, rows: list.rows.map(x => ({ ...x, state: 'wait', on: true, results: null, pick: -1 })), view() { return pasteView(this); } };
@@ -718,7 +730,7 @@ function exportCSV(inc) {
   const extra = [inc.rating && 'My rating', inc.tags && 'Tags', inc.from && 'Recommended by', inc.notes && 'Notes'].filter(Boolean);
   const row = ({ show: s, mine: m, d }) => [s.name, s.year, L.STATUSES[m.status], s.genres.join('; '), s.type, L.servicesOf({ show: s, mine: m }).join('; '), m.bulbs || '', d.seenCount, d.out.length, d.lastWatched ? L.isoDate(new Date(d.lastWatched)) : '', d.newest, d.nextAir,
     ...(inc.rating ? [m.rating || ''] : []), ...(inc.tags ? [tagNames(m).join('; ')] : []), ...(inc.from ? [(m.from || []).join('; ')] : []), ...(inc.notes ? [m.notes] : [])];
-  const rows = up ? visible().flatMap(it => [...it.d.fresh.map(e => [e.date, `${L.epCode(e)} ${e.name}`.trim(), ...row(it)]), ...it.d.upcoming.dated.map(x => [x.date, whatsOn(x), ...row(it)]), ...it.d.upcoming.undated.map(n => ['', `Season ${n}`, ...row(it)])]).sort((a, b) => (a[0] || '9').localeCompare(b[0] || '9')) : visible().map(row);
+  const rows = up ? visible().flatMap(it => [...it.d.fresh.map(e => [e.date, `${L.epCode(e)} ${e.name}`.trim(), ...row(it)]), ...[it.d.today, ...it.d.upcoming.dated].filter(Boolean).map(x => [x.date, whatsOn(x), ...row(it)]), ...it.d.upcoming.undated.map(n => ['', `Season ${n}`, ...row(it)])]).sort((a, b) => (a[0] || '9').localeCompare(b[0] || '9')) : visible().map(row);
   return L.toCSV([[...(up ? ['Date', 'What'] : []), ...base, ...extra], ...rows]);
 }
 const snapshot = () => ({ app: 'tv-watchlist', version: 1, made: new Date().toISOString(), shows: [...items.values()].map(({ id, show, mine }) => ({ id, show, mine })), tags, people: faces, settings: set });
@@ -767,7 +779,8 @@ function mergeSettings(s) { // keep only settings this version understands
   const isTab = k => Object.hasOwn(TABS, k ?? '') || mine.some(c => c.id === k);
   const looks = x => ({ layout: x?.layout === 'grid' ? 'grid' : 'rows', showBulbs: x?.showBulbs !== false, showStars: x?.showStars !== false, upcomingTodo: !!x?.upcomingTodo });
   const one = (k, base) => ({ f: filt(s.tabs?.[k]?.f), sort: sort(s.tabs?.[k]?.sort, d.tabs[base].sort), group: grp(s.tabs?.[k]?.group), showHidden: !!s.tabs?.[k]?.showHidden, ...(base === 'watching' && ['paused', 'dropped'].includes(s.tabs?.[k]?.part) ? { part: s.tabs[k].part } : {}) });
-  return { v: 8, offPlatforms: strs(s.offPlatforms), custom: mine, tab: isTab(s.tab) ? s.tab : d.tab, layout: s.layout === 'grid' ? 'grid' : 'rows', upcomingTodo: !!s.upcomingTodo, tone: [1, 2, 3, 4, 5].includes(s.tone) ? s.tone : 0, showBulbs: s.showBulbs !== false, showStars: s.showStars !== false, lastCheck: num(s.lastCheck) || 0, lastBackup: num(s.lastBackup) || 0,
+  return { v: 9, offPlatforms: strs(s.offPlatforms), custom: mine, tab: isTab(s.tab) ? s.tab : d.tab, layout: s.layout === 'grid' ? 'grid' : 'rows', upcomingTodo: s.v >= 9 ? !!s.upcomingTodo : true, // on by default since version 9
+     tone: [1, 2, 3, 4, 5].includes(s.tone) ? s.tone : 0, showBulbs: s.showBulbs !== false, showStars: s.showStars !== false, lastCheck: num(s.lastCheck) || 0, lastBackup: num(s.lastBackup) || 0,
     filters: keys(s.filters, L.FILTERS, d.filters), sorts: keys(s.sorts, L.SORTS, d.sorts).filter(k => s.v >= 6 || k !== 'from'),
     tabs: Object.fromEntries([...Object.keys(TABS).map(k => [k, one(k, k)]), ...mine.map(c => [c.id, { ...one(c.id, c.base), ...looks(s.tabs?.[c.id]) }])]),
     views: (Array.isArray(s.views) ? s.views : []).filter(v => isTab(v?.tab) && /^[\w-]+$/.test(v.id)).map(v => ({ id: v.id, tab: v.tab, name: str(v.name, 40), f: filt(v.f), sort: sort(v.sort, []), group: grp(v.group) })),
@@ -868,8 +881,8 @@ const A = {
   choose(e) { const s = e.v === '-1' ? blankShow({ name: find.name, year: find.year }) : find.results[e.v]; box.blur(); confirmSheet(s, find.note); },
   confirmAdd() {
     flushWho();
-    const { show, note, from, status, bulbs, rating } = sheet, it = addShow(show, { status, bulbs, rating: canStar(status) ? rating : 0, from, notes: note.trim() });
-    resetAdd(); closeSheet(); fetchNew([it]);
+    const { show, note, from, status, bulbs, rating, full } = sheet, it = addShow(show, { status, bulbs, rating: canStar(status) ? rating : 0, from, notes: note.trim() });
+    resetAdd(); closeSheet(); full && !it.show.fetchedAt ? applyShow(it, full).then(() => { render(); checkStreams(); }) : fetchNew([it]);
     toast(`${show.name} added to ${L.STATUSES[status]}`, () => { items.delete(it.id); DB.delShow(it.id).catch(failed); render(); });
   },
   addBulbs(e) { sheet.bulbs = toggle(sheet.bulbs, e.v); renderSheet(); }, addStars(e) { sheet.rating = toggle(sheet.rating, e.v); renderSheet(); },

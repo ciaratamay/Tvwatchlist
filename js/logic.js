@@ -54,26 +54,40 @@ export function derive(show, mine, today) {
   const seenCount = eps.filter(e => e.id in mine.watched).length;
   const d = { out, unwatched, future, newest, lastWatched, seenCount };
   d.upcoming = upcoming(show, mine, today, future, out);
+  d.on = unwatched[0] || eps.find(e => !(e.id in mine.watched)) || null; // the episode you're on: season 1 episode 1 until you've watched something
+  d.seasons = new Set(out.map(e => e.s)).size; // seasons out so far, including one that's still airing
   d.nextAir = d.upcoming.dated[0]?.date || null;
   // Up to date with everything out, and the season isn't still running: done until there's another one.
   d.seasonDone = out.length > 0 && !unwatched.length && !d.upcoming.midSeason;
   // New to you: came out after you started following the show, or since you last moved it to a list.
   const since = mine.liveFrom || addDays(isoDate(new Date(mine.addedAt || Date.now())), -8);
-  d.fresh = unwatched.filter(e => e.date && e.date > since);
+  const isNew = e => !!e.date && e.date > since;
+  // Only once you're caught up. An older episode still to watch after the last one you ticked means you aren't,
+  // so a new season doesn't pile up while you're on an earlier one. One skipped further back doesn't count.
+  const at = out.reduce((n, e, i) => e.id in mine.watched ? i : n, -1);
+  const behind = out.some((e, i) => i > at && !(e.id in mine.watched) && !isNew(e));
+  d.fresh = behind ? [] : unwatched.filter(isNew);
+  const now = unwatched.filter(e => e.date === today && !d.fresh.includes(e));
+  d.today = now.length ? airing(show, today, now) : null; // out today, but you're not up to it yet
   d.progress = mine.status === 'watched' && !unwatched.length ? 'caughtup'
     : seenCount === 0 ? 'unstarted' : unwatched.length ? 'partway' : 'caughtup';
   return d;
 }
 
+// How many episodes you have left to watch before this one.
+export const aheadOf = ({ show, mine }, r) => {
+  const eps = show.episodes || [], at = r.eps?.length ? eps.indexOf(r.eps[0]) : -1;
+  return r.own ? 0 : eps.filter((e, i) => (at < 0 ? e.s < r.season : i < at) && !(e.id in mine.watched)).length;
+};
+function airing(show, date, eps) {
+  const last = eps[eps.length - 1], season = (show.seasons || []).find(s => s.n === last.s);
+  return { date, eps, season: last.s, premiere: eps[0].e === 1, finale: !!season?.count && last.e === season.count };
+}
 function upcoming(show, mine, today, future, out) {
   const seasons = show.seasons || [];
   const byDate = new Map();
   for (const e of future) (byDate.get(e.date) || byDate.set(e.date, []).get(e.date)).push(e);
-  const dated = [...byDate].map(([date, eps]) => {
-    const last = eps[eps.length - 1];
-    const season = seasons.find(s => s.n === last.s);
-    return { date, eps, season: last.s, premiere: eps[0].e === 1, finale: !!season?.count && last.e === season.count };
-  });
+  const dated = [...byDate].map(([date, eps]) => airing(show, date, eps));
   const lastOut = Math.max(0, ...out.map(e => e.s));
   const undated = [];
   for (const s of seasons) {
