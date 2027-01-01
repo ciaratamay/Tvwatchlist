@@ -28,7 +28,7 @@ p{margin:0}
 [hidden]{display:none!important}
 #matches{max-width:1080px;margin:auto;width:100%}
 .panel{padding:12px 16px 4px}.panel>p{margin-bottom:8px}
-.picks{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.picks .btn{min-height:52px;padding:0 6px;border-color:var(--act);color:var(--act)}
+.picks{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.picks.two2{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}.picks .btn{min-height:52px;padding:0 6px;border-color:var(--act);color:var(--act)}.picks .btn.main{color:var(--on-act)}
 .plus{color:var(--act)}
 .panel>p{min-height:1.4em}
 dialog.short{height:fit-content}dialog.short #sheetIn{max-height:92dvh;height:auto}

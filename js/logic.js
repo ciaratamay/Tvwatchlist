@@ -25,14 +25,16 @@ const FROM_PRIORITY = { 3: 5, 2: 3, 1: 1 };
 export const bulbsFrom = m => Number.isInteger(m.bulbs) ? Math.min(5, Math.max(0, m.bulbs)) : FROM_PRIORITY[m.priority] || 0;
 export const bulbValue = v => String(FROM_PRIORITY[v] || 'none'); // the same change for saved filters
 
-/* Who recommended a show and how many bulbs they gave it: recs = [{ who, bulbs, at }], one for each name in "from".
-   Your stars are mine.rating on the same record, so who recommends best for you can be worked out later. */
+/* Who recommended a show: one person, in from[0]. recs = [{ who, bulbs, at }] keeps them with the show's bulbs, and your stars are
+   mine.rating on the same record, so who recommends best for you can be worked out later.
+   Shows could once have several people. The first is kept and the rest put aside in "others", which isn't shown. */
 export function syncRecs(m, now = Date.now()) {
-  const old = Array.isArray(m.recs) ? m.recs : [], first = !old.length;
-  m.recs = (m.from || []).map(who => old.find(r => r.who === who) || { who, bulbs: first ? m.bulbs || 0 : 0, at: now });
+  const from = Array.isArray(m.from) ? m.from : [], old = (Array.isArray(m.recs) ? m.recs : []).find(r => r.who === from[0]);
+  if (from.length > 1) m.others = [...new Set([...(m.others || []), ...from.slice(1)])];
+  m.from = from.slice(0, 1);
+  if (!m.bulbs && old?.bulbs && from.length > 1) m.bulbs = old.bulbs;
+  m.recs = m.from.map(who => ({ who, bulbs: m.bulbs || 0, at: old?.at || now }));
 }
-// The show's own bulbs. With one recommender those are their bulbs too; with several, each person's are set separately.
-export function setBulbs(m, n) { m.bulbs = n; if (m.recs?.length === 1) m.recs[0].bulbs = n; }
 // Bulbs until there's a star rating, then stars.
 export const faceOf = m => m.rating ? 'stars' : 'bulbs';
 
@@ -119,7 +121,7 @@ export const FILTERS = [
     names: { 5: 'Rated 5', 4: 'Rated 4', 3: 'Rated 3', 2: 'Rated 2', 1: 'Rated 1', none: 'Not rated at all' },
     values: i => { const n = i.mine.rating || i.mine.bulbs; return [n ? String(Math.max(1, Math.floor(n))) : 'none']; } },
   { key: 'tags', label: 'Tags', many: true, values: i => i.mine.tags.length ? i.mine.tags : ['none'] },
-  { key: 'from', label: 'Recommended by', many: true, values: i => i.mine.from?.length ? i.mine.from : ['none'] },
+  { key: 'from', label: 'Recommended by', values: i => i.mine.from?.length ? i.mine.from : ['none'] },
   { key: 'status', label: 'List', values: i => [i.mine.status], names: STATUSES },
   { key: 'genre', label: 'Genre', many: true, values: i => i.show.genres?.length ? i.show.genres : ['none'] },
   { key: 'type', label: 'Type of show', values: i => orNone(i.show.type) },
