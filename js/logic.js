@@ -25,6 +25,17 @@ const FROM_PRIORITY = { 3: 5, 2: 3, 1: 1 };
 export const bulbsFrom = m => Number.isInteger(m.bulbs) ? Math.min(5, Math.max(0, m.bulbs)) : FROM_PRIORITY[m.priority] || 0;
 export const bulbValue = v => String(FROM_PRIORITY[v] || 'none'); // the same change for saved filters
 
+/* Who recommended a show and how many bulbs they gave it: recs = [{ who, bulbs, at }], one for each name in "from".
+   Your stars are mine.rating on the same record, so who recommends best for you can be worked out later. */
+export function syncRecs(m, now = Date.now()) {
+  const old = Array.isArray(m.recs) ? m.recs : [], first = !old.length;
+  m.recs = (m.from || []).map(who => old.find(r => r.who === who) || { who, bulbs: first ? m.bulbs || 0 : 0, at: now });
+}
+// The show's own bulbs. With one recommender those are their bulbs too; with several, each person's are set separately.
+export function setBulbs(m, n) { m.bulbs = n; if (m.recs?.length === 1) m.recs[0].bulbs = n; }
+// Which row a show that's been started is showing. Follows the arrow once it's been used.
+export const faceOf = m => m.status === 'todo' && !m.rating ? 'bulbs' : m.face || (m.bulbs && !m.rating ? 'bulbs' : 'stars');
+
 /* ---------- derived facts about one show ---------- */
 export function derive(show, mine, today) {
   const eps = show.episodes || [];
