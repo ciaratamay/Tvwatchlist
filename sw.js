@@ -1,6 +1,6 @@
 // Cache names are internal. App files: newest from the network, saved copy if offline or slow. So a push to GitHub shows up on the next load.
 const APP = 'telly-app', POSTERS = 'telly-posters';
-const FILES = ['./', 'index.html', 'style.css', 'js/app.js', 'js/logic.js', 'js/tvmaze.js', 'js/db.js', 'manifest.webmanifest',
+const FILES = ['./', 'index.html', 'style.css', 'js/app.js', 'js/logic.js', 'js/tvmaze.js', 'js/tmdb.js', 'js/db.js', 'manifest.webmanifest',
   'fonts/archivo.woff2', 'fonts/archivo-ext.woff2', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(APP).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));

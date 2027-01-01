@@ -1,8 +1,9 @@
 import * as L from './logic.js';
 import * as DB from './db.js';
 import * as TV from './tvmaze.js';
+import * as ST from './tmdb.js';
 
-const VERSION = '2027-01-01 v4'; // must match version.txt: when that file changes, open apps update themselves
+const VERSION = '2027-01-01 v5'; // must match version.txt: when that file changes, open apps update themselves
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const icon = n => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
@@ -64,6 +65,7 @@ function tick(it, eps, on) {
 function applyShow(it, fresh) {
   const news = L.newlyDated(it.show, fresh, today);
   it.mine.watched = L.carryWatched(it.show, fresh, it.mine.watched);
+  if (it.show.stream) fresh.stream = it.show.stream;
   it.show = fresh; rederive(it);
   if (news) it.mine.news = { date: news.premiere, season: news.n, at: Date.now() };
   if ('markAll' in it.mine) { tickAll(it, it.d.unwatched, it.mine.markAll); delete it.mine.markAll; }
@@ -105,7 +107,31 @@ async function checkAll(force) {
   } catch (e) { bad++; console.warn(e); }
   checking = '';
   render();
+  checkStreams();
   if (force) toast(bad ? "Some shows couldn't be updated. Try again shortly." : 'Everything is up to date');
+}
+/* Where each show is streaming in Ireland: looked up when added, then about once a week. */
+let tmdbKey = '', streaming = '';
+async function checkStreams(force) {
+  if (!tmdbKey || streaming || !navigator.onLine) return;
+  const due = [...items.values()].filter(i => force || !i.show.stream || Date.now() - i.show.stream.at > 7 * DAY).sort((a, b) => (a.show.stream?.at || 0) - (b.show.stream?.at || 0));
+  if (!due.length) return;
+  let bad = 0;
+  for (let n = 0; n < due.length; n++) {
+    streaming = `Checking where ${n + 1} of ${due.length} are streaming`; renderSoon();
+    try {
+      const id = due[n].id, s = due[n].show;
+      if (s.tvmazeId && s.imdb === undefined) Object.assign(s, await TV.showIds(s.tvmazeId));
+      const found = await ST.streamsFor(tmdbKey, s), it = items.get(id);
+      if (it && it.show.tvmazeId === s.tvmazeId) { it.show.stream = found; save(it); }
+      await new Promise(r => setTimeout(r, 60));
+    } catch (e) {
+      if (e.status === 401) { toast('TMDB no longer accepts your key. Check it in Settings.'); break; }
+      console.warn(e); if (++bad > 3 || !navigator.onLine) break;
+    }
+  }
+  streaming = ''; render(); if (sheet?.live || sheet?.kind === 'settings') renderSheet();
+  if (force) toast(bad ? 'Some shows couldn’t be checked. Try again shortly.' : 'Streaming is up to date');
 }
 const findTm = id => [...items.values()].find(i => i.show.tvmazeId === id);
 function addShow(show, over) {
@@ -117,7 +143,7 @@ function addShow(show, over) {
   save(it);
   return it;
 }
-const fetchNew = async list => { for (const it of list) if (!it.show.fetchedAt && it.show.tvmazeId) { try { await refresh(it, true); } catch (e) { console.warn(e); } } };
+const fetchNew = async list => { for (const it of list) if (!it.show.fetchedAt && it.show.tvmazeId) { try { await refresh(it, true); } catch (e) { console.warn(e); } } checkStreams(); };
 const blankShow = o => ({ tvmazeId: null, name: '', year: null, endYear: null, poster: null, network: '', status: 'Ended', type: '', genres: [], language: '', runtime: null, score: null, summary: '', url: null, updated: 0, episodes: [], seasons: [], fetchedAt: 0, ...o });
 
 /* ---------- which shows are on each tab ---------- */
@@ -182,6 +208,8 @@ const toggle = (now, v) => now === Number(v) ? 0 : Number(v);
 const colour = n => `var(--c${(n | 0) % 6})`;
 const tagDots = m => m.tags.map(id => tags.find(t => t.id === id)).filter(Boolean).map(t => `<span><i class="dot" style="background:${colour(t.colour)}"></i>${esc(t.name)}</span>`).join('');
 const withIcon = n => `<span class="who"><span aria-hidden="true">${esc(iconOf(n))}</span>${esc(n)}</span>`;
+const shownOn = it => L.servicesOf(it).filter(n => !set.offPlatforms.includes(n));
+const onText = it => { const l = shownOn(it); return l.length ? `<span class="on">${esc(l.slice(0, 2).join(', '))}${l.length > 2 ? ` and ${l.length - 2} more` : ''}</span>` : ''; };
 const fromText = m => m.from?.length ? `<span>From ${m.from.map(withIcon).join(' ')}</span>` : '';
 const title = s => `<span class="name">${esc(s.name)}${s.year ? ` <span class="yr">${s.year}</span>` : ''}</span>`;
 const btn = (a, label, cls = '', attrs = '') => `<button type="button" class="btn ${cls}" data-a="${a}" ${attrs}>${label}</button>`;
@@ -253,7 +281,7 @@ function renderList() {
   const el = $('#list');
   if (!pool.length) { el.innerHTML = emptyState(tab); return; }
   const n = kd === 'new' ? `${plural(list.reduce((a, i) => a + i.d.unwatched.length, 0), 'episode')} from ${plural(list.length, 'show')}` : plural(list.length, 'show');
-  const head = `<div class="count"><span class="soft">${n}${list.length < total ? ` of ${total}` : ''}${checking ? `. ${checking}…` : ''}${hid ? ` <button type="button" class="link small" data-a="toggleHidden">${showing ? `Hide ${hid} again` : `${hid} hidden`}</button>` : ''}</span><span class="acts">
+  const head = `<div class="count"><span class="soft">${n}${list.length < total ? ` of ${total}` : ''}${checking || streaming ? `. ${checking || streaming}…` : ''}${hid ? ` <button type="button" class="link small" data-a="toggleHidden">${showing ? `Hide ${hid} again` : `${hid} hidden`}</button>` : ''}</span><span class="acts">
     ${kd === 'all' || kd === 'todo' ? `<button type="button" class="link" data-a="layout">${look().layout === 'rows' ? 'Posters' : 'List'}</button>` : ''}
     ${kd === 'todo' && list.length > 1 ? '<button type="button" class="link" data-a="pick">Pick for me</button>' : ''}
     ${list.length ? '<button type="button" class="link" data-a="export">Export</button>' : ''}</span></div>`;
@@ -268,7 +296,7 @@ function renderList() {
 const canGroup = tab => ['all', 'todo'].includes(kind(tab));
 const groupOf = tab => canGroup(tab) && set.tabs[tab].group || '';
 const plainList = (list, tab) => look().layout === 'grid' ? gridList(list) : `<ul class="rows">${list.map(kind(tab) === 'todo' ? todoRow : allRow).join('')}</ul>`;
-const groupName = (key, v) => v === 'none' ? (key === 'genre' ? 'No genre listed' : key === 'from' ? 'Nobody noted' : 'Not set') : key === 'from' ? withIcon(v) : esc(v);
+const groupName = (key, v) => key === 'platform' ? esc(L.optionName(key, v)) : v === 'none' ? (key === 'genre' ? 'No genre listed' : key === 'from' ? 'Nobody noted' : 'Not set') : key === 'from' ? withIcon(v) : esc(v);
 const openGroups = tab => set.open[`${tab}:${groupOf(tab)}`] || [];
 function groupedList(list, tab) {
   const key = groupOf(tab), groups = L.groupItems(list, key), open = openGroups(tab), allOpen = groups.every(([v]) => open.includes(v));
@@ -305,19 +333,19 @@ function upcomingList(list) {
     const todo = r.it.mine.status === 'todo', pin = todo && r.it.mine.pinned;
     const row = (it, inner) => !todo ? openBtn(it, inner) : `<button type="button" class="open" data-a="pin" data-id="${esc(it.id)}" data-v="${r.date || r.season}" aria-pressed="${!!pin}" aria-label="${pin ? 'Unpin' : 'Pin'} ${esc(it.show.name)}">${poster(it)}<span class="info">${inner}</span><span class="pin">${icon('pin')}</span></button><button type="button" class="icon" data-a="show" data-id="${esc(it.id)}" aria-label="Open ${esc(it.show.name)}">${icon('right')}</button>`;
     return `<li class="${pin ? 'pinned' : todo ? 'maybe' : ''}">${d ? `<span class="date"><b>${d.getDate()}</b><span class="small">${h.includes('week') ? d.toLocaleDateString('en-IE', { weekday: 'short' }) : d.toLocaleDateString('en-IE', { month: 'short' })}${d.getFullYear() !== +today.slice(0, 4) && !h.includes('week') ? `<br>${d.getFullYear()}` : ''}</span></span>` : ''}
-      ${row(r.it, `${title(r.it.show)}<span>${esc(whatsOn(r))}</span><span class="tagline">${todo ? '<span><strong>To watch</strong></span>' : ''}${r.premiere ? '<span class="flag">Season start</span>' : ''}${r.finale ? '<span class="flag fin">Season finale</span>' : ''}${freshNews(r.it) && r.season === r.it.mine.news.season ? '<span class="flag fresh">Date just announced</span>' : ''}${r.then ? `<span>then ${r.then} more to ${fmt(r.until)}</span>` : ''}${r.it.show.network ? `<span>${esc(r.it.show.network)}</span>` : ''}</span>`)}</li>`;
+      ${row(r.it, `${title(r.it.show)}<span>${esc(whatsOn(r))}</span><span class="tagline">${todo ? '<span><strong>To watch</strong></span>' : ''}${r.premiere ? '<span class="flag">Season start</span>' : ''}${r.finale ? '<span class="flag fin">Season finale</span>' : ''}${freshNews(r.it) && r.season === r.it.mine.news.season ? '<span class="flag fresh">Date just announced</span>' : ''}${r.then ? `<span>then ${r.then} more to ${fmt(r.until)}</span>` : ''}${onText(r.it)}</span>`)}</li>`;
   }).join('')}</ul></section>`).join('');
 }
 const progressText = it => { const { out, unwatched, nextAir } = it.d; return !out.length ? '' : it.d.seenCount && unwatched.length ? `${unwatched.length} left` : !unwatched.length && it.mine.status === 'watching' ? (nextAir ? `Caught up, next ${when(nextAir)}` : 'Caught up') : ''; };
 function allRow(it) {
   const { mine: m, show: s } = it;
   return `<li class="wrap">${openBtn(it, `${title(s)}<span class="tagline"><span><strong>${L.STATUSES[m.status]}</strong></span>${m.rewatch ? again('To rewatch') : ''}${progressText(it) ? `<span>${progressText(it)}</span>` : ''}</span>
-    <span class="tagline">${it.d.lastWatched ? `<span>Watched ${when(L.isoDate(new Date(it.d.lastWatched)))}</span>` : ''}${s.genres.length ? `<span>${esc(s.genres.slice(0, 3).join(', '))}</span>` : ''}${fromText(m)}${tagDots(m)}</span>${m.notes ? `<span class="small note">${esc(m.notes)}</span>` : ''}`)}${rowFace(it)}</li>`;
+    <span class="tagline">${it.d.lastWatched ? `<span>Watched ${when(L.isoDate(new Date(it.d.lastWatched)))}</span>` : ''}${s.genres.length ? `<span>${esc(s.genres.slice(0, 3).join(', '))}</span>` : ''}${onText(it)}${fromText(m)}${tagDots(m)}</span>${m.notes ? `<span class="small note">${esc(m.notes)}</span>` : ''}`)}${rowFace(it)}</li>`;
 }
 function todoRow(it) {
   const { mine: m, show: s } = it, seen = L.seenBefore(it);
   const facts = [s.genres.slice(0, 3).join(', '), it.d.out.length && plural(it.d.out.length, 'episode'), s.runtime && `${s.runtime} min`].filter(Boolean);
-  return `<li class="wrap ${seen ? 'seen' : ''}">${openBtn(it, `${title(s)}${seen ? again() : ''}<span class="tagline">${facts.map(x => `<span>${esc(x)}</span>`).join('')}${fromText(m)}${tagDots(m)}</span>${m.notes ? `<span class="small note">${esc(m.notes)}</span>` : ''}`)}
+  return `<li class="wrap ${seen ? 'seen' : ''}">${openBtn(it, `${title(s)}${seen ? again() : ''}<span class="tagline">${facts.map(x => `<span>${esc(x)}</span>`).join('')}${onText(it)}${fromText(m)}${tagDots(m)}</span>${m.notes ? `<span class="small note">${esc(m.notes)}</span>` : ''}`)}
     ${rowFace(it)}</li>`;
 }
 const gridList = list => `<ul class="grid">${list.map(it => `<li class="${seenOnTodo(it) ? 'seen' : ''}"><button type="button" data-a="show" data-id="${esc(it.id)}">${poster(it)}${title(it.show)}${seenOnTodo(it) ? again() + marks(it.mine, look().showStars ? 'stars' : listFace(it.mine)) : marks(it.mine)}${kind(set.tab) === 'all' ? `<span class="small soft">${L.STATUSES[it.mine.status]}</span>` : ''}</button></li>`).join('')}</ul>`;
@@ -384,7 +412,7 @@ function showSheet(id) {
     const { show: s, mine: m, d } = it, manual = !s.tvmazeId;
     const nums = [...new Set([...s.episodes.map(e => e.s), ...s.seasons.map(x => x.n)])].sort((a, b) => a - b);
     const up = d.upcoming, next = up.dated[0];
-    const facts = [s.type, s.genres.join(', '), s.network, s.runtime && `${s.runtime} min`, s.year && `${s.year}${s.endYear ? ` to ${s.endYear}` : ''}`].filter(Boolean);
+    const facts = [s.type, s.genres.join(', '), s.runtime && `${s.runtime} min`, s.year && `${s.year}${s.endYear ? ` to ${s.endYear}` : ''}`].filter(Boolean);
     const seasons = nums.map(n => {
       const eps = s.episodes.filter(e => e.s === n), out = d.out.filter(e => e.s === n), seen = eps.filter(e => e.id in m.watched).length, open = this.open.has(n);
       const info = s.seasons.find(x => x.n === n), full = out.length > 0 && out.every(e => e.id in m.watched);
@@ -396,6 +424,7 @@ function showSheet(id) {
         ${facts.map(x => `<span class="small">${esc(x)}</span>`).join('')}
         <span class="small">${manual ? (s.status === 'Ended' ? 'Finished' : 'Still being made') : esc({ Running: 'Still running', Ended: 'Ended', 'To Be Determined': 'No word on another season', 'In Development': 'In development' }[s.status] || s.status)}${s.score ? `, ${s.score} out of 10 on TVmaze` : ''}</span>
         ${next ? `<strong>${next.own ? '' : `${esc(whatsOn(next))}: `}${fmt(next.date, { weekday: 'short' })}</strong>` : up.undated.length ? `<strong>Season ${up.undated[0]} coming, no date yet</strong>` : ''}</div></div>
+      <div class="f"><span class="lab">Streaming in Ireland</span>${m.service.trim() ? `<p>${esc(L.servicesOf(it).join(', '))} <span class="small soft">(you set this)</span></p>` : s.stream?.list.length ? `<p>${esc(s.stream.list.join(', '))}</p>` : `<p class="soft">${s.stream?.id ? 'Not on any subscription or free service right now.' : s.stream ? 'TMDB doesn’t have this show. You can fill in “Where I watch it” below.' : tmdbKey ? 'Not checked yet.' : 'Add a TMDB key in Settings to see this.'}</p>`}${s.stream?.link ? `<p class="small soft"><a href="${esc(s.stream.link)}" target="_blank" rel="noopener" style="color:inherit">All options, including rent and buy</a>. Data from JustWatch.</p>` : ''}</div>
       <div class="f"><span class="lab">List</span><div class="seg">${Object.entries(L.STATUSES).map(([k, v]) => `<button type="button" class="chip ${m.status === k ? 'inc' : ''}" data-a="status" data-v="${k}" aria-pressed="${m.status === k}">${v}</button>`).join('')}</div></div>
       <div>${canRewatch(it) ? `<label class="set-row" style="margin:-10px 0 14px"><input type="checkbox" data-c="rewatch" ${m.rewatch ? 'checked' : ''}>On my To watch list for a rewatch</label>` : ''}</div>
       <div class="f"><span class="lab">${L.faceOf(m) === 'bulbs' ? 'How good a match' : 'My rating'}</span>${facePick(L.faceOf(m), m, ['bulb', 'rate', 'flip'], '', canFlip(m))}</div>
@@ -404,7 +433,7 @@ function showSheet(id) {
       <div class="f"><label for="who-show">Recommended by</label>${peoplePick('show', 'Recommended by')}
         <div>${(m.recs || []).length > 1 || (m.recs || []).some(r => r.bulbs !== m.bulbs) ? m.recs.map(r => `<div class="rec"><span>${withIcon(r.who)} gave it</span>${bulbPick(r.bulbs, 'recBulbs', `data-k="${esc(r.who)}"`)}</div>`).join('') : ''}</div></div>
       <div class="f"><label for="notes">Personal note</label><textarea id="notes" rows="5" data-c="notes">${esc(m.notes)}</textarea></div>
-      <div class="two"><div class="f"><label for="service">Where I watch it</label><input type="text" id="service" list="services" data-c="service" value="${esc(m.service)}" autocomplete="off"><datalist id="services">${[...new Set([...items.values()].map(i => i.mine.service).filter(Boolean))].map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>
+      <div class="two"><div class="f"><label for="service">Where I watch it, if different</label><input type="text" id="service" list="services" data-c="service" value="${esc(m.service)}" autocomplete="off"><datalist id="services">${platforms().map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>
       <div class="f"><label for="lastSet">Last watched</label><input type="date" id="lastSet" max="${today}" data-c="lastSet" value="${d.lastWatched ? L.isoDate(new Date(d.lastWatched)) : ''}"></div></div>
       <div class="f"><label for="ownDate">Next season date, if you know it and it’s not shown</label><input type="date" id="ownDate" data-c="ownDate" value="${esc(m.ownDate || '')}"></div>
       ${s.summary ? `<div class="f"><span class="lab">About</span><p style="white-space:pre-line">${esc(s.summary)}</p></div>` : ''}
@@ -570,7 +599,7 @@ function filterSheet() {
     const groups = tabFilters(tab).map(k => {
       const def = L.filterDef(k), g = t.f.groups[k];
       const present = new Set([...pool.flatMap(def.values), ...(g ? [...g.inc, ...g.exc] : []), ...(k === 'tags' ? tags.map(x => x.id) : [])]);
-      const known = k === 'tags' ? [...tags.map(x => x.id), 'none'] : def.order || (def.names ? Object.keys(def.names) : [...present].filter(v => v !== 'none').sort().concat('none'));
+      const known = k === 'platform' ? [...[...present].filter(v => v !== 'none' && v !== 'unknown').sort((a, b) => a.localeCompare(b)), 'none', 'unknown'] : k === 'tags' ? [...tags.map(x => x.id), 'none'] : def.order || (def.names ? Object.keys(def.names) : [...present].filter(v => v !== 'none').sort().concat('none'));
       const vals = [...known.filter(v => def.always || present.has(v)), ...[...present].filter(v => !known.includes(v) && (g?.inc.includes(v) || g?.exc.includes(v)))];
       if (k === 'platform') for (const off of set.offPlatforms) if (vals.includes(off)) vals.splice(vals.indexOf(off), 1);
       if (!vals.length) return '';
@@ -582,7 +611,7 @@ function filterSheet() {
       const chips = `<div class="chips">${vals.map(v => chip(k, v, g)).join('')}</div>`, mode = def.many && g?.inc.length > 1 ? `<button type="button" class="link small" data-a="mode" data-k="${k}">${g.mode === 'all' ? 'Has all of these' : 'Has any of these'}</button>` : '';
       if (k === 'from' || k === 'platform') { // a sub-menu, closed until you want it
         const on = this.sub.has(k), n = (g?.inc.length || 0) + (g?.exc.length || 0);
-        return `<div class="f sub"><button type="button" class="subh" data-a="sub" data-v="${k}" aria-expanded="${on}"><span>${def.label}</span><span class="soft small">${n ? `${n} chosen` : vals.filter(v => v !== 'none').length}</span>${icon(on ? 'down' : 'right')}</button>${on ? `<div class="subb">${mode}${chips}</div>` : ''}</div>`;
+        return `<div class="f sub"><button type="button" class="subh" data-a="sub" data-v="${k}" aria-expanded="${on}"><span>${def.label}</span><span class="soft small">${n ? `${n} chosen` : vals.filter(v => v !== 'none' && v !== 'unknown').length}</span>${icon(on ? 'down' : 'right')}</button>${on ? `<div class="subb">${mode}${chips}</div>` : ''}</div>`;
       }
       return `<div class="f"><div class="hstack" style="justify-content:space-between"><span class="lab" style="font-weight:650">${def.label}</span>${mode}</div>${chips}</div>`;
     }).join('');
@@ -609,7 +638,7 @@ function sortSheet() {
 }
 
 /* settings */
-const platforms = () => [...new Set([...items.values()].map(L.platformOf).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+const platforms = () => [...new Set([...items.values()].flatMap(L.servicesOf))].sort((a, b) => a.localeCompare(b));
 function settingsSheet(jump) {
   openSheet({ kind: 'settings', view() {
     const all = [...items.values()], eps = all.reduce((n, i) => n + i.d.seenCount, 0), mins = all.reduce((n, i) => n + i.d.seenCount * (i.show.runtime || 0), 0);
@@ -619,6 +648,8 @@ function settingsSheet(jump) {
       <h3>Backup</h3><p class="soft">${ago == null ? 'No backup made yet.' : `Last backup ${ago ? plural(ago, 'day') + ' ago' : 'today'}.`} Everything is stored only on this device, so keep a copy somewhere else.</p>
       <div class="chips" style="margin-top:10px">${btn('backup', 'Back up', 'main')}${btn('restore', 'Restore')}${this.undo ? btn('undoRestore', 'Undo last restore') : ''}</div>
       <h3>Air dates</h3><p class="soft">${set.lastCheck ? `Last checked ${when(L.isoDate(new Date(set.lastCheck)))}.` : 'Not checked yet.'} Dates are checked when you open the app.</p><div style="margin-top:10px">${btn('check', 'Update every show')}</div>
+      <h3>Where it’s streaming</h3>${tmdbKey ? `<p class="soft">${streaming ? `${esc(streaming)}…` : `Known for ${all.filter(i => i.show.stream?.id).length} of ${plural(all.length, 'show')}. Rechecked about once a week.`}</p><div class="chips" style="margin-top:10px">${btn('streamCheck', 'Check now', '', streaming ? 'disabled' : '')}${btn('keyRemove', 'Remove my key', 'warn')}</div>` : `<p class="soft">To see what’s streaming in Ireland, get a free key from <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener" style="color:inherit">TMDB’s API settings</a> and paste it here. It stays on this device and isn’t included in backups.</p>
+        <form data-f="tmdbKey" style="margin-top:10px"><div class="f" style="margin-bottom:10px"><label for="tk">TMDB key or access token</label><input type="password" id="tk" name="key" value="${esc(this.typed || '')}" autocomplete="off" spellcheck="false" required></div><button class="btn">${this.testing ? 'Checking…' : 'Save key'}</button></form>`}
       <h3>Your own tabs</h3><p class="soft">Each keeps its own filters, sorting, grouping and layout.</p>
       ${set.custom.map(c => `<div class="set-row"><input type="text" id="ct${c.id}" data-c="tabName" data-v="${c.id}" value="${esc(c.name)}" maxlength="24" aria-label="Tab name"><span class="small soft" style="white-space:nowrap">from ${TABS[c.base]}</span><button type="button" class="link small" data-a="tabDel" data-v="${c.id}" aria-label="Delete tab ${esc(c.name)}">Delete</button></div>`).join('')}
       <form data-f="newTab" style="margin-top:8px"><div class="two"><div class="f" style="margin-bottom:10px"><label for="ntName">New tab name</label><input type="text" id="ntName" name="name" maxlength="24" required autocomplete="off"></div><div class="f" style="margin-bottom:10px"><label for="ntBase">Starts from</label><select id="ntBase" name="base">${Object.entries(TABS).map(([k, v]) => `<option value="${k}" ${k === 'all' ? 'selected' : ''}>${v}</option>`).join('')}</select></div></div><button class="btn">Add tab</button></form>
@@ -629,7 +660,7 @@ function settingsSheet(jump) {
       ${people().length ? `<h3>People who recommend shows</h3>${people().map((n, i) => `<div class="set-row"><button type="button" class="icon face1" data-a="iconFor" data-k="p${i}" data-v="${esc(n)}" aria-label="Change icon for ${esc(n)}">${esc(iconOf(n))}</button><input type="text" id="pp${i}" data-c="person" data-v="${esc(n)}" value="${esc(n)}" maxlength="60" aria-label="Name"><span class="small soft">${all.filter(x => x.mine.from?.includes(n)).length}</span><button type="button" class="link small" data-a="personDel" data-v="${esc(n)}" aria-label="Remove ${esc(n)}">Remove</button></div>${this.iconAt === `p${i}` ? iconGrid(n) : ''}`).join('')}` : ''}
       <h3>So far</h3><p>${plural(all.filter(i => i.mine.status === 'watched').length, 'show')} finished, ${plural(eps, 'episode')} watched${mins ? `, about ${plural(Math.round(mins / 60), 'hour')}` : ''}${avg ? `. Your average rating is ${avg}` : ''}.</p>
       ${installEvt ? `<h3>Install</h3>${btn('install', 'Install TV watchlist on this device')}` : ''}
-      <h3>Credits</h3><p>Show data and posters come from <a href="https://www.tvmaze.com" target="_blank" rel="noopener" style="color:inherit">TVmaze</a>, licensed under <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener" style="color:inherit">CC BY-SA 4.0</a>. Air dates are the original broadcast dates.</p><p class="small soft" style="margin-top:10px">Version ${VERSION}</p></div>`, DONE];
+      <h3>Credits</h3><p>Show data and posters come from <a href="https://www.tvmaze.com" target="_blank" rel="noopener" style="color:inherit">TVmaze</a>, licensed under <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener" style="color:inherit">CC BY-SA 4.0</a>. Air dates are the original broadcast dates.</p><p style="margin-top:8px">Streaming data comes from <a href="https://www.justwatch.com/ie" target="_blank" rel="noopener" style="color:inherit">JustWatch</a>, through TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.</p><p class="small soft" style="margin-top:10px">Version ${VERSION}</p></div>`, DONE];
   } });
   DB.getKV('beforeRestore').then(b => { if (b && sheet?.kind === 'settings') { sheet.undo = true; renderSheet(); } });
   if (jump) $('#custom')?.scrollIntoView();
@@ -660,9 +691,9 @@ function exportText(inc) {
 }
 function exportCSV(inc) {
   const up = kind(set.tab) === 'upcoming';
-  const base = ['Title', 'Year', 'List', 'Genres', 'Type', 'Channel', 'Where I watch it', 'Lightbulbs', 'Episodes watched', 'Episodes out', 'Last watched', 'Newest episode', 'Next air date'];
+  const base = ['Title', 'Year', 'List', 'Genres', 'Type', 'Streaming in Ireland', 'Lightbulbs', 'Episodes watched', 'Episodes out', 'Last watched', 'Newest episode', 'Next air date'];
   const extra = [inc.rating && 'My rating', inc.tags && 'Tags', inc.from && 'Recommended by', inc.from && 'Bulbs from each', inc.notes && 'Notes'].filter(Boolean);
-  const row = ({ show: s, mine: m, d }) => [s.name, s.year, L.STATUSES[m.status], s.genres.join('; '), s.type, s.network, m.service, m.bulbs || '', d.seenCount, d.out.length, d.lastWatched ? L.isoDate(new Date(d.lastWatched)) : '', d.newest, d.nextAir,
+  const row = ({ show: s, mine: m, d }) => [s.name, s.year, L.STATUSES[m.status], s.genres.join('; '), s.type, L.servicesOf({ show: s, mine: m }).join('; '), m.bulbs || '', d.seenCount, d.out.length, d.lastWatched ? L.isoDate(new Date(d.lastWatched)) : '', d.newest, d.nextAir,
     ...(inc.rating ? [m.rating || ''] : []), ...(inc.tags ? [tagNames(m).join('; ')] : []), ...(inc.from ? [(m.from || []).join('; '), (m.recs || []).filter(r => r.bulbs).map(r => `${r.who} ${r.bulbs}`).join('; ')] : []), ...(inc.notes ? [m.notes] : [])];
   const rows = up ? visible().flatMap(it => [...it.d.upcoming.dated.map(x => [x.date, whatsOn(x), ...row(it)]), ...it.d.upcoming.undated.map(n => ['', `Season ${n}`, ...row(it)])]).sort((a, b) => (a[0] || '9').localeCompare(b[0] || '9')) : visible().map(row);
   return L.toCSV([[...(up ? ['Date', 'What'] : []), ...base, ...extra], ...rows]);
@@ -679,7 +710,7 @@ function readBackup(raw) { // rebuild every field, so a damaged or edited file c
   const tg = (Array.isArray(b.tags) ? b.tags : []).filter(t => t && /^[\w-]+$/.test(t.id)).map(t => ({ id: t.id, name: str(t.name, 40), colour: t.colour | 0 }));
   const shows = b.shows.filter(x => x?.show?.name && x.mine).map(({ id, show: s, mine: m }) => ({
     id: str(String(id), 60), show: blankShow({
-      tvmazeId: num(s.tvmazeId), name: str(s.name, 300), year: num(s.year), endYear: num(s.endYear), poster: okPoster(s.poster), network: str(s.network, 200), ...(typeof s.web === 'string' ? { web: str(s.web, 200) } : {}), status: str(s.status, 40), type: str(s.type, 60),
+      tvmazeId: num(s.tvmazeId), name: str(s.name, 300), year: num(s.year), endYear: num(s.endYear), poster: okPoster(s.poster), network: str(s.network, 200), ...(typeof s.imdb === 'string' ? { imdb: str(s.imdb, 20), tvdb: num(s.tvdb) } : {}), ...(s.stream && Array.isArray(s.stream.list) ? { stream: { at: num(s.stream.at) || 0, id: num(s.stream.id), list: s.stream.list.map(x => str(x, 80)).filter(Boolean), link: /^https:\/\/www\.themoviedb\.org\//.test(s.stream.link) ? str(s.stream.link, 300) : '' } } : {}), status: str(s.status, 40), type: str(s.type, 60),
       genres: (Array.isArray(s.genres) ? s.genres : []).map(g => str(g, 60)).filter(Boolean), language: str(s.language, 60), runtime: num(s.runtime), score: num(s.score), summary: str(s.summary, 20000),
       url: /^https:\/\/(www\.)?tvmaze\.com\//.test(s.url) ? s.url : null, updated: num(s.updated) || 0, fetchedAt: num(s.fetchedAt) || 0,
       episodes: (Array.isArray(s.episodes) ? s.episodes : []).filter(e => e && /^[\w.-]+$/.test(String(e.id))).map(e => ({ id: e.id, s: num(e.s) || 1, e: num(e.e), name: str(e.name, 400), date: okDate(e.date), ...(e.out ? { out: true } : {}) })),
@@ -702,7 +733,7 @@ function mergeSettings(s) { // keep only settings this version understands
   const key = k => k === 'priority' ? 'bulbs' : k === 'service' ? 'platform' : k; // platform took over from "where I watch it" in version 6
   const keys = (list, defs, dflt) => Array.isArray(list) ? defs.map(f => f.key).filter(k => list.map(key).includes(k) || (k === 'from' && !(s.v >= 2)) || (k === 'seen' && !(s.v >= 4)) || (k === 'score' && !(s.v >= 5)) || (k === 'platform' && !(s.v >= 6)) || (k === 'genre' && defs === L.SORTS && !(s.v >= 6))) : dflt;
   const strs = a => Array.isArray(a) ? a.filter(v => typeof v === 'string') : [];
-  const grp = g => Object.hasOwn(L.GROUPS, g ?? '') ? g : '';
+  const grp = g => g === 'network' ? 'platform' : Object.hasOwn(L.GROUPS, g ?? '') ? g : '';
   const score = g => s.v >= 7 && g?.mode in L.SCORE_MODES ? { inc: strs(g.inc).filter(v => /^([1-5]|none)$/.test(v)), exc: [], mode: g.mode } : L.oldScore(strs(g?.inc));
   const filt = f => ({ match: f?.match === 'any' ? 'any' : 'all', groups: Object.fromEntries(Object.entries(f?.groups || {}).filter(([k]) => L.filterDef(key(k))).map(([k, g]) => [key(k), k === 'score' ? score(g) : { inc: strs(g?.inc).map(v => k === 'priority' ? L.bulbValue(v) : v), exc: strs(g?.exc).map(v => k === 'priority' ? L.bulbValue(v) : v), mode: g?.mode === 'all' ? 'all' : 'any' }])) });
   const sort = (r, dflt) => Array.isArray(r) ? r.filter(x => L.sortDef(key(x?.key))).map(x => ({ key: key(x.key), dir: x.dir === 'asc' ? 'asc' : 'desc' })) : dflt;
@@ -912,6 +943,8 @@ const A = {
   iconFor(e) { const same = sheet.iconAt === e.k && sheet.iconName === e.v; sheet.iconAt = same ? null : e.k; sheet.iconName = e.v; renderSheet(); },
   icon(e) { setIcon(e.k, e.v); sheet.iconAt = null; renderSheet(); render(); }, iconDone() { sheet.iconAt = null; renderSheet(); },
   tone(e) { set.tone = Number(e.v); saveSet(); renderSheet(); },
+  streamCheck() { checkStreams(true); renderSheet(); },
+  keyRemove() { const was = tmdbKey; tmdbKey = ''; DB.setKV('tmdbKey', '').catch(failed); renderSheet(); toast('Key removed from this device', () => { tmdbKey = was; DB.setKV('tmdbKey', was).catch(failed); renderSheet(); }); },
   tabDel(e) {
     const c = custom(e.v), old = { custom: [...set.custom], t: set.tabs[c.id], views: set.views, tab: set.tab };
     if (set.tab === c.id) set.tab = 'all';
@@ -953,7 +986,7 @@ const C = { // changes to fields
   rewatch(e, el) { setRewatch(cur(), el.checked); },
   notes(e, el) { const it = cur(); if (it && it.mine.notes !== el.value) { it.mine.notes = el.value; save(it); } },
   person(e, el) { const [n] = L.parsePeople(el.value, people().filter(x => x !== e.v)); if (!n) { el.value = e.v; toast('A person needs a name. Use Remove to take them off.'); } else if (n !== e.v) renamePerson(e.v, n); },
-  service(e, el) { const it = cur(); if (it) { it.mine.service = el.value.trim(); save(it); } },
+  service(e, el) { const it = cur(); if (it) { it.mine.service = el.value.trim(); save(it); renderSheet(); } },
   ownDate(e, el) { const it = cur(); if (it) { it.mine.ownDate = L.isDate(el.value) ? el.value : null; save(it); renderSheet(); } },
   lastSet(e, el) { // ticks later than the date you give keep their tick but lose their date
     const it = cur(); if (!it) return; const v = L.isDate(el.value) ? el.value : null; if (v && v > today) return;
@@ -980,6 +1013,13 @@ const F = { // forms
   newTag(d) { const t = makeTag(d.name); if (t) act(cur(), m => { if (!m.tags.includes(t.id)) m.tags = [...m.tags, t.id]; }); },
   pNewTag(d) { const t = makeTag(d.name); if (t && !sheet.tags.includes(t.id)) sheet.tags.push(t.id); renderSheet(); },
   setNewTag(d) { makeTag(d.name); renderSheet(); },
+  async tmdbKey(d) {
+    const key = d.key.trim(), s = sheet; if (!key || s.testing) return;
+    s.testing = true; s.typed = key; renderSheet();
+    try { await ST.checkKey(key); tmdbKey = key; s.typed = ''; await DB.setKV('tmdbKey', key); const el = $('#tk'); if (el) el.value = ''; toast('Key saved. Looking up your shows'); checkStreams(); }
+    catch (e) { toast(e.status === 401 ? 'TMDB didn’t accept that key. Copy it again and check nothing’s missing.' : 'Couldn’t reach TMDB. Try again in a moment.'); }
+    s.testing = false; if (sheet === s) renderSheet();
+  },
   newTab(d) {
     const name = d.name.trim(); if (!name || !TABS[d.base]) return;
     const id = 'c' + uid(), { layout, showBulbs, showStars, upcomingTodo } = set;
@@ -1020,7 +1060,7 @@ $('#file').addEventListener('change', e => { const f = e.target.files[0]; if (f)
 
 document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b && !b.disabled) A[b.dataset.a](b.dataset, b); });
 document.addEventListener('change', e => { const c = e.target.dataset?.c; if (c) C[c](e.target.dataset, e.target); });
-document.addEventListener('submit', e => { const f = e.target.dataset.f; if (!f) return; e.preventDefault(); const d = Object.fromEntries(new FormData(e.target)); if (f !== 'edit') e.target.querySelectorAll('input[type=text]').forEach(i => { i.value = ''; }); F[f](d); });
+document.addEventListener('submit', e => { const f = e.target.dataset.f; if (!f) return; e.preventDefault(); const d = Object.fromEntries(new FormData(e.target)); if (f !== 'edit' && f !== 'tmdbKey') e.target.querySelectorAll('input[type=text]').forEach(i => { i.value = ''; }); F[f](d); });
 document.addEventListener('input', e => {
   const t = e.target;
   if (t === box) typed(box.value);
@@ -1056,6 +1096,7 @@ addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = 
 
 try {
   await DB.open();
+  tmdbKey = await DB.getKV('tmdbKey') || '';
   const [shows, s, t, f] = await Promise.all([DB.allShows(), DB.getKV('settings'), DB.getKV('tags'), DB.getKV('people')]);
   set = mergeSettings(s); tags = t || []; faces = cleanFaces(f);
   for (const it of shows) { it.mine.bulbs = L.bulbsFrom(it.mine); delete it.mine.priority; if (!it.mine.recs) L.syncRecs(it.mine, it.mine.addedAt); rederive(it); items.set(it.id, it); }

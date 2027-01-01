@@ -93,10 +93,24 @@ export function epRange(eps) {
 }
 
 /* ---------- filters ---------- */
-// Where you said you watch it, or else the streaming service TVmaze lists it under. Shows saved before "web" was kept are matched by name.
-const STREAMERS = new Set(['Netflix', 'Prime Video', 'Apple TV', 'Disney+', 'Hulu', 'HBO Max', 'Max', 'Paramount+', 'Paramount+ with Showtime', 'Peacock', 'BBC iPlayer', 'BBC Three', 'ITVX', 'Channel 4 Streaming', 'RTÉ Player', 'Now', 'NOW', 'Discovery+', 'discovery+', 'AMC+', 'Shudder', 'BritBox', 'Acorn TV', 'Crunchyroll', 'YouTube', 'YouTube Premium', 'MUBI', 'Stan', 'Binge', 'Crave', 'Viaplay', 'SkyShowtime', 'MGM+', 'Tubi', 'The Roku Channel', 'ARD Mediathek', 'France tv slash', 'CuriosityStream', 'iQIYI', 'Viki', 'Youku', 'Tencent QQ']);
-const SAME = { 'apple tv+': 'Apple TV', 'apple tv plus': 'Apple TV', 'amazon prime video': 'Prime Video', 'amazon prime': 'Prime Video', amazon: 'Prime Video', 'disney plus': 'Disney+', 'paramount plus': 'Paramount+', netflix: 'Netflix', iplayer: 'BBC iPlayer', 'rte player': 'RTÉ Player' };
-export const platformOf = ({ show: s, mine: m }) => { const n = (m.service || (s.web ?? (STREAMERS.has(s.network) ? s.network : '')) || '').trim(); return SAME[n.toLowerCase()] || n; };
+/* Streaming services. TMDB's names vary ("Netflix Standard with Ads", "Paramount+ Amazon Channel"), so tidy them to one name each. */
+const SERVICES = [[/^netflix/i, 'Netflix'], [/^(amazon prime( video)?|prime( video)?)\b/i, 'Prime Video'], [/^apple tv( ?\+| plus)?$/i, 'Apple TV'], [/^disney/i, 'Disney+'], [/^paramount/i, 'Paramount+'],
+  [/^now( ?tv)?\b/i, 'NOW'], [/^rt[eé]/i, 'RTÉ Player'], [/^(channel 4|all ?4)/i, 'Channel 4'], [/^(bbc )?iplayer/i, 'BBC iPlayer'], [/^(hbo )?max\b/i, 'HBO Max'], [/^sky go/i, 'Sky Go'], [/^virgin media/i, 'Virgin Media Play'], [/^(itvx|itv hub)/i, 'ITVX'], [/^discovery/i, 'Discovery+']];
+export function serviceName(raw) {
+  const n = raw.trim().replace(/\s+/g, ' ');
+  if (/ add-on\)$/.test(n)) return n;
+  const extra = n.match(/^(.+?) (amazon|apple tv) channels?$/i); // paid for on top of Prime or Apple TV, so not the same as having it
+  const base = (extra ? extra[1] : n).replace(/ (standard |basic |premium )?with ads$/i, '');
+  const name = SERVICES.find(([re]) => re.test(base))?.[1] || base;
+  return extra ? `${name} (${/^amazon/i.test(extra[2]) ? 'Prime' : 'Apple TV'} add-on)` : name;
+}
+export function irishServices(data) { // subscription and free services only, not rent or buy
+  const ie = data?.results?.IE || {}, all = [...(ie.flatrate || []), ...(ie.free || []), ...(ie.ads || [])];
+  return { list: [...new Set(all.sort((a, b) => (a.display_priority ?? 999) - (b.display_priority ?? 999)).map(p => serviceName(p.provider_name || '')).filter(Boolean))], link: /^https:\/\/www\.themoviedb\.org\//.test(ie.link) ? ie.link : '' };
+}
+// What you typed for a show wins. Otherwise what's streaming it in Ireland.
+export const servicesOf = ({ show: s, mine: m }) => m.service?.trim() ? [...new Set(m.service.split(',').map(x => x.trim() && serviceName(x)).filter(Boolean))] : s.stream?.list || [];
+const platformValues = i => { const l = servicesOf(i); return l.length ? l : [i.show.stream?.id ? 'none' : 'unknown']; };
 // Finished at some point, whichever list it's on now.
 export const seenBefore = ({ mine: m, d }) => m.status === 'watched' || !!m.rewatch || (d.out.length > 0 && !d.unwatched.length) || (m.status === 'todo' && m.rating > 0);
 const orNone = v => v ? [v] : ['none'];
@@ -114,15 +128,16 @@ export const FILTERS = [
   { key: 'seen', label: 'Watched or not', always: true, names: { no: 'Unwatched', part: 'Part way', yes: 'Watched' }, order: ['no', 'part', 'yes'], values: i => [seenBefore(i) ? 'yes' : i.d.seenCount ? 'part' : 'no'] },
   { key: 'progress', label: 'Progress', names: PROGRESS, values: i => [i.d.progress] },
   { key: 'air', label: 'Still being made', names: AIR, values: i => orNone(i.show.status) },
-  { key: 'platform', label: 'Streaming platform', values: i => orNone(platformOf(i)) },
+  { key: 'platform', label: 'Streaming on', many: true, values: platformValues },
   { key: 'length', label: 'Episode length', always: true, names: LENGTHS, values: i => { const r = i.show.runtime; return [!r ? 'none' : r < 30 ? 'a' : r < 45 ? 'b' : r < 60 ? 'c' : 'd']; } },
   { key: 'decade', label: 'Decade', values: i => [i.show.year ? `${Math.floor(i.show.year / 10) * 10}s` : 'none'] },
-  { key: 'network', label: 'Original channel', off: true, values: i => orNone(i.show.network) },
   { key: 'language', label: 'Language', off: true, values: i => orNone(i.show.language) }
 ];
 export const filterDef = k => FILTERS.find(f => f.key === k);
 export const optionName = (key, v, tags = []) => {
   if (key === 'from' && v === 'none') return 'Nobody noted';
+  if (key === 'platform' && v === 'none') return 'Not streaming here';
+  if (key === 'platform' && v === 'unknown') return 'Not known yet';
   if (key === 'tags') return v === 'none' ? 'No tags' : tags.find(t => t.id === v)?.name ?? 'Deleted tag';
   const def = filterDef(key);
   return def.names?.[v] ?? (v === 'none' ? 'Not set' : v);
@@ -158,11 +173,12 @@ export function matches(item, f, enabled) {
 }
 
 // Groups in name order, "none" last. A show with several genres appears under each. Order inside a group is kept.
-export const GROUPS = { genre: 'Genre', type: 'Type of show', from: 'Recommended by', network: 'Original channel', decade: 'Decade' };
+export const GROUPS = { genre: 'Genre', type: 'Type of show', from: 'Recommended by', platform: 'Streaming on', decade: 'Decade' };
 export function groupItems(items, key) {
   const g = new Map();
   for (const it of items) for (const v of filterDef(key).values(it)) (g.get(v) || g.set(v, []).get(v)).push(it);
-  return [...g].sort(([a], [b]) => (a === 'none') - (b === 'none') || a.localeCompare(b));
+  const last = v => v === 'none' ? 1 : v === 'unknown' ? 2 : 0;
+  return [...g].sort(([a], [b]) => last(a) - last(b) || a.localeCompare(b));
 }
 
 /* ---------- sorting ---------- */

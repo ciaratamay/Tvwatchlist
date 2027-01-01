@@ -41,7 +41,7 @@ dialog.short{height:fit-content}dialog.short #sheetIn{max-height:92dvh;height:au
 main{max-width:1080px;margin:auto;padding:14px 16px}
 
 .tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-input[type=text],input[type=search],input[type=date],input[type=number],select,textarea{background:var(--field);border:1px solid var(--line);border-radius:6px;padding:9px 11px;min-height:42px;width:100%;font-size:16px}
+input[type=text],input[type=password],input[type=search],input[type=date],input[type=number],select,textarea{background:var(--field);border:1px solid var(--line);border-radius:6px;padding:9px 11px;min-height:42px;width:100%;font-size:16px}
 textarea{resize:vertical;display:block}
 input[type=checkbox]{width:20px;height:20px;accent-color:var(--act);flex:none;margin:0}
 .btn{min-height:42px;padding:0 14px;border-radius:6px;border:1px solid var(--line);background:var(--card);font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:6px;text-decoration:none;color:var(--ink)}
@@ -150,6 +150,7 @@ li.hid{opacity:.5}
 .subb{display:grid;gap:8px;padding:4px 0 0 12px;border-left:3px solid var(--line)}.subb:has(.link){justify-items:start}
 .subset{padding-left:30px}.subset:empty{display:none}
 .chip.num{min-width:46px;justify-content:center;font-weight:650}.chip:disabled{opacity:.5}
+.on{font-weight:650;color:var(--ink)}
 .face1{font-size:24px}
 .season{border-top:1px solid var(--line)}
 .season .hd{display:flex;align-items:center;gap:10px;min-height:50px}
