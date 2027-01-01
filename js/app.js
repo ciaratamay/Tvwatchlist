@@ -3,21 +3,20 @@ import * as DB from './db.js';
 import * as TV from './tvmaze.js';
 import * as ST from './tmdb.js';
 
-const VERSION = '2027-01-01 v8'; // must match version.txt: when that file changes, open apps update themselves
+const VERSION = '2027-01-01 v9'; // must match version.txt: when that file changes, open apps update themselves
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const icon = n => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-const TABS = { new: 'New', upcoming: 'Upcoming', watching: 'Watching', todo: 'To watch', all: 'All shows' };
+const TABS = { live: 'Live', watching: 'Watching', todo: 'To watch', all: 'All shows' };
 const DAY = 864e5;
 
 const defaults = () => ({
-  v: 7, tab: 'new', layout: 'rows', upcomingTodo: false, showBulbs: true, showStars: true, lastCheck: 0, lastBackup: 0,
+  v: 8, tab: 'live', layout: 'rows', upcomingTodo: false, showBulbs: true, showStars: true, lastCheck: 0, lastBackup: 0,
   filters: L.FILTERS.filter(f => !f.off).map(f => f.key), sorts: L.SORTS.filter(s => !s.off).map(s => s.key),
   tabs: {
-    new: { f: L.newFilter(), sort: [{ key: 'newest', dir: 'desc' }] },
-    upcoming: { f: L.newFilter(), sort: [] },
+    live: { f: L.newFilter(), sort: [] },
     watching: { f: L.newFilter(), sort: [{ key: 'lastWatched', dir: 'desc' }] },
     all: { f: L.newFilter(), sort: [{ key: 'lastWatched', dir: 'desc' }] },
     todo: { f: L.newFilter(), sort: [{ key: 'bulbs', dir: 'desc' }, { key: 'added', dir: 'desc' }] }
@@ -33,12 +32,16 @@ const saveSet = () => DB.setKV('settings', set).catch(failed);
 const saveTags = () => DB.setKV('tags', tags).catch(failed);
 const rederive = it => { it.d = L.derive(it.show, it.mine, today); };
 function save(it) { L.syncRecs(it.mine); rederive(it); items.set(it.id, it); return DB.putShow(it).catch(failed); }
+// Seen everything that's out and the season is over: it counts as watched. It comes back in Live when there's more.
+function settle(it) {
+  const m = it.mine;
+  if (m.status !== 'watching' || m.keep || !it.d.seenCount || !it.d.seasonDone) return false;
+  m.status = 'watched'; rederive(it); return true;
+}
 function act(it, change, msg) { // change your data for a show, with undo
   const before = structuredClone(it.mine);
   change(it.mine); rederive(it);
-  if (it.mine.status === 'watching' && it.show.status === 'Ended' && it.d.out.length && !it.d.unwatched.length && !it.d.nextAir) {
-    it.mine.status = 'watched'; msg = `Finished ${it.show.name}. Moved to Watched`;
-  }
+  if (settle(it)) msg = it.show.status === 'Ended' ? `Finished ${it.show.name}. Moved to Watched` : `That’s all of ${it.show.name} for now. Moved to Watched until there’s more`;
   save(it); render(); renderSheet();
   if (msg) toast(msg, () => { it.mine = before; save(it); render(); renderSheet(); });
 }
@@ -46,6 +49,8 @@ const tickAll = (it, eps, when) => { for (const e of eps) it.mine.watched[e.id] 
 function setStatus(it, status) {
   act(it, m => {
     const was = m.status; m.status = status;
+    m.liveFrom = today; // you've dealt with what's out now, so Live only brings it back for something newer
+    if (status === 'watching' && it.d.seasonDone) m.keep = true; else delete m.keep; // you put it there yourself, so leave it
     if (status !== 'watched') delete m.rewatch;
     if (status === 'watched') {
       if (!it.show.fetchedAt && it.show.tvmazeId) m.markAll = Date.now();
@@ -57,7 +62,8 @@ function tick(it, eps, on) {
   const name = `${it.show.name} ${L.epRange(eps)}`;
   act(it, m => {
     for (const e of eps) if (on) m.watched[e.id] ??= Date.now(); else delete m.watched[e.id];
-    if (on && m.status === 'todo') m.status = 'watching';
+    delete m.keep;
+    if (on && ['todo', 'watched'].includes(m.status)) m.status = 'watching'; // back to Watched straight away if that was the last one
     if (!on && m.status === 'watched') m.status = 'watching';
   }, `${name} ${on ? 'watched' : 'not watched'}`);
 }
@@ -69,7 +75,8 @@ function applyShow(it, fresh) {
   if (it.show.stream) fresh.stream = it.show.stream;
   it.show = fresh; rederive(it);
   if (news) it.mine.news = { date: news.premiere, season: news.n, at: Date.now() };
-  if ('markAll' in it.mine) { tickAll(it, it.d.unwatched, it.mine.markAll); delete it.mine.markAll; }
+  if ('markAll' in it.mine) { tickAll(it, it.d.unwatched, it.mine.markAll); delete it.mine.markAll; rederive(it); }
+  settle(it);
   return save(it);
 }
 const loading = new Set();
@@ -158,8 +165,7 @@ const isHidden = (it, tab = set.tab) => !!it.mine.hidden?.includes(tab);
 function inTab(it, id) {
   const tab = kind(id);
   const s = it.mine.status, live = s === 'watching' || s === 'watched';
-  if (tab === 'new') return live && it.d.unwatched.length > 0;
-  if (tab === 'upcoming') return (live || (s === 'todo' && (look(id).upcomingTodo || it.mine.pinned))) && isComing(it);
+  if (tab === 'live') return (live || (s === 'todo' && (look(id).upcomingTodo || it.mine.pinned))) && (it.d.fresh.length > 0 || isComing(it));
   if (tab === 'watching') return s === (set.tabs[id].part || 'watching'); // Paused and Dropped are its sub-lists
   return tab === 'all' || s === 'todo' || !!it.mine.rewatch; // a rewatch stays on its own list as well
 }
@@ -250,9 +256,10 @@ function render() { renderTop(); renderTools(); renderList(); renderMatches(); }
 let soon; const renderSoon = () => { clearTimeout(soon); soon = setTimeout(() => { render(); if (sheet?.live) renderSheet(); }, 120); };
 
 function renderTop() { // the header and its text box are fixed in index.html and never redrawn
-  const n = [...items.values()].filter(i => inTab(i, 'new') && !isHidden(i, 'new') && i.d.newest && L.daysBetween(i.d.newest, today) < 7).length;
+  const n = [...items.values()].filter(i => inTab(i, 'live') && !isHidden(i, 'live') && i.d.fresh.length).length;
+  if (navigator.setAppBadge) (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
   const nav = $('#nav'), at = nav.scrollLeft;
-  nav.innerHTML = [...Object.keys(TABS), ...set.custom.map(c => c.id)].map(k => `<button type="button" data-a="tab" data-v="${k}" ${set.tab === k ? 'aria-current="page"' : ''}>${icon(kind(k))}<span class="nm">${esc(nameOf(k))}</span>${k === 'new' && n ? `<span class="badge" title="Out in the last 7 days">${n}</span>` : ''}</button>`).join('');
+  nav.innerHTML = [...Object.keys(TABS), ...set.custom.map(c => c.id)].map(k => `<button type="button" data-a="tab" data-v="${k}" ${set.tab === k ? 'aria-current="page"' : ''}>${icon(kind(k))}<span class="nm">${esc(nameOf(k))}</span>${k === 'live' && n ? `<span class="badge" title="Shows with something new">${n}</span>` : ''}</button>`).join('');
   nav.scrollLeft = at;
 }
 const activeGroups = tab => { const f = set.tabs[tab].f; return tabFilters(tab).flatMap(k => { const g = f.groups[k]; return g ? [...g.inc.map(v => [k, v, 'inc']), ...g.exc.map(v => [k, v, 'exc'])] : []; }); };
@@ -266,10 +273,10 @@ function renderTools() {
   const others = act.filter(([k]) => !(k === 'tags' && quick.length));
   morph($('#tools'), `<div class="tools">
     ${btn('filters', act.length ? `Filter (${act.length})` : 'Filter')}
-    ${kd === 'upcoming' ? '' : btn('sorts', rule ? `Sort: ${esc(rule.dir === 'desc' && L.sortDef(rule.key).flipped || L.sortDef(rule.key).label)}` : 'Sort')}
+    ${kd === 'live' ? '' : btn('sorts', rule ? `Sort: ${esc(rule.dir === 'desc' && L.sortDef(rule.key).flipped || L.sortDef(rule.key).label)}` : 'Sort')}
   </div>
   <div>${kd === 'watching' ? `<div class="parts" role="group" aria-label="Which shows">${[['', 'Watching'], ['paused', 'Paused'], ['dropped', 'Dropped']].map(([k, l]) => { const on = (t.part || '') === k, c = [...items.values()].filter(i => i.mine.status === (k || 'watching') && (t.showHidden || !isHidden(i))).length; return `<button type="button" data-a="part" data-v="${k}" aria-pressed="${on}">${l} <span class="n">${c}</span></button>`; }).join('')}</div>` : ''}</div>
-  <div>${kd === 'upcoming' ? `<label class="set-row"><input type="checkbox" data-c="upTodo" ${look().upcomingTodo ? 'checked' : ''}>Include To watch shows (${[...items.values()].filter(i => i.mine.status === 'todo' && isComing(i)).length})</label>` : ''}</div>
+  <div>${kd === 'live' ? `<label class="set-row"><input type="checkbox" data-c="upTodo" ${look().upcomingTodo ? 'checked' : ''}>Include To watch shows (${[...items.values()].filter(i => i.mine.status === 'todo' && (isComing(i) || i.d.fresh.length)).length})</label>` : ''}</div>
   ${views.length ? `<div class="chips row" aria-label="Saved views">${views.map(v => `<button type="button" class="chip" data-a="useView" data-id="${v.id}">${esc(v.name)}</button>`).join('')}</div>` : ''}
   ${quick.length && set.filters.includes('tags') ? `<div class="chips row" aria-label="Tags">${quick.map(x => chip('tags', x.id, g)).join('')}</div>` : ''}
   ${others.length || grp ? `<div class="chips row" aria-label="Active filters">${grp ? `<button type="button" class="chip inc" data-a="group" data-v="" aria-label="Stop grouping">Grouped by ${L.GROUPS[grp].toLowerCase()} <span aria-hidden="true">×</span></button>` : ''}${others.map(([k, v, c]) => `<button type="button" class="chip ${c}" data-a="unfilter" data-k="${k}" data-v="${esc(v)}" aria-label="Remove filter ${esc(L.optionName(k, v, tags))}">${k === 'score' && v !== 'none' ? `Rated ${v} ${L.SCORE_MODES[t.f.groups.score.mode]}` : k === 'from' && v !== 'none' ? withIcon(v) : esc(L.optionName(k, v, tags))} <span aria-hidden="true">×</span></button>`).join('')}</div>` : ''}`);
@@ -283,14 +290,14 @@ function renderList() {
   const tab = set.tab, kd = kind(tab), list = visible(), pool = [...items.values()].filter(i => inTab(i, tab)), hid = pool.filter(i => isHidden(i)).length, showing = tabSet().showHidden, total = pool.length - (showing ? 0 : hid);
   const el = $('#list');
   if (!pool.length) { el.innerHTML = emptyState(tab); return; }
-  const n = kd === 'new' ? `${plural(list.reduce((a, i) => a + i.d.unwatched.length, 0), 'episode')} from ${plural(list.length, 'show')}` : plural(list.length, 'show');
+  const fresh = list.filter(i => i.d.fresh.length).length, n = kd === 'live' ? `${fresh} new, ${list.filter(isComing).length} coming` : plural(list.length, 'show');
   const head = `<div class="count"><span class="soft">${n}${list.length < total ? ` of ${total}` : ''}${checking || streaming ? `. ${checking || streaming}…` : ''}${hid ? ` <button type="button" class="link small" data-a="toggleHidden">${showing ? `Hide ${hid} again` : `${hid} hidden`}</button>` : ''}</span><span class="acts">
     ${canGroup(tab) ? `<button type="button" class="link" data-a="layout">${look().layout === 'rows' ? 'Posters' : 'List'}</button>` : ''}
     ${kd === 'todo' && list.length > 1 ? '<button type="button" class="link" data-a="pick">Pick for me</button>' : ''}
     ${list.length ? '<button type="button" class="link" data-a="export">Export</button>' : ''}</span></div>`;
   if (!total) { el.innerHTML = head + `<div class="empty"><h2>Everything here is hidden</h2>${btn('toggleHidden', 'Show hidden', 'main')}</div>`; return; }
   if (!list.length) { el.innerHTML = head + `<div class="empty"><h2>Nothing matches</h2><p>Your filters are hiding all ${total}.</p>${btn('clear', 'Clear filters', 'main')}</div>`; return; }
-  el.innerHTML = head + (kd === 'new' ? newList(list) : kd === 'upcoming' ? upcomingList(list) : groupOf(tab) ? groupedList(list, tab) : plainList(list, tab));
+  el.innerHTML = head + (kd === 'live' ? liveList(list) : groupOf(tab) ? groupedList(list, tab) : plainList(list, tab));
   if (showing && hid) for (const li of el.querySelectorAll('.rows>li,.grid>li')) { // hidden shows, paler
     const it = items.get(li.querySelector('[data-id]')?.dataset.id);
     if (it && isHidden(it)) { li.classList.add('hid'); li.querySelector('.name')?.insertAdjacentHTML('beforeend', ' <span class="yr">Hidden</span>'); }
@@ -298,7 +305,7 @@ function renderList() {
 }
 const canGroup = tab => ['all', 'todo', 'watching'].includes(kind(tab));
 const groupOf = tab => canGroup(tab) && set.tabs[tab].group || '';
-const plainList = (list, tab) => look().layout === 'grid' ? gridList(list) : `<ul class="rows">${list.map(kind(tab) === 'todo' ? todoRow : allRow).join('')}</ul>`;
+const plainList = (list, tab) => look().layout === 'grid' ? gridList(list) : `<ul class="rows">${list.map(kind(tab) === 'todo' ? todoRow : kind(tab) === 'watching' && !set.tabs[tab].part ? watchingRow : allRow).join('')}</ul>`;
 const groupName = (key, v) => key === 'platform' ? esc(L.optionName(key, v)) : v === 'none' ? (key === 'genre' ? 'No genre listed' : key === 'from' ? 'Nobody noted' : 'Not set') : key === 'from' ? withIcon(v) : esc(v);
 const openGroups = tab => set.open[`${tab}:${groupOf(tab)}`] || [];
 function groupedList(list, tab) {
@@ -311,26 +318,28 @@ const emptyState = tab => {
   if (part) return `<div class="empty" style="margin-top:14px"><h2>Nothing ${part}</h2><p>Press and hold a show to move it to ${L.STATUSES[part]}.</p></div>`;
   const none = !items.size;
   const [h, p, b] = {
-    new: none ? ['Add what you’re watching', 'Type its name in the box at the top. Episodes, air dates and the poster fill in, and unwatched episodes land here.', ''] : ['You’re all caught up', 'Episodes show up here on the day they air.', ''],
+    live: none ? ['Add what you’re watching', 'Type its name in the box at the top. New episodes and dates for coming seasons show up here.', ''] : ['Nothing new or on the way', 'When a show you watch or have watched gets new episodes or dates, it appears here.', ''],
     watching: ['Nothing on the go', 'Shows you’re partway through or caught up on live here. Add one from the box at the top.', ''],
-    upcoming: ['Nothing on the way', 'New seasons and weekly episodes appear here once a show you watch is renewed or has dates.', ''],
     all: ['No shows yet', 'Everything you add ends up here, with your ratings and tags.', ''],
     todo: ['Your list is empty', 'Type a show’s name in the box at the top, or paste in a whole list of recommendations.', '']
   }[kind(tab)];
   return `<div class="empty" style="margin-top:14px"><h2>${h}</h2><p>${p}</p>${b}</div>`;
 };
-function newList(list) {
-  const row = it => {
-    const { unwatched: u, newest } = it.d, e = u[0], open = expanded.has(it.id), rest = u.slice(1, open ? 31 : 1);
-    return `<li class="wrap">${openBtn(it, `${title(it.show)}<span>${L.epCode(e)} ${esc(e.name)}</span><span class="tagline"><span>${e.date ? `Aired ${when(e.date)}` : 'Out now'}</span>${u.length > 1 && newest && newest !== e.date ? `<span>Latest ${when(newest)}</span>` : ''}</span>`)}
-      <button type="button" class="tick" data-a="tick" data-id="${esc(it.id)}" data-e="${e.id}" aria-label="Mark ${esc(it.show.name)} ${L.epCode(e)} watched">${icon('check')}</button>
-      ${u.length > 1 ? `<div class="more">${open ? `<ul class="eps">${rest.map(x => `<li><label><input type="checkbox" data-c="ep" data-id="${esc(it.id)}" data-e="${x.id}"><span class="t">${L.epCode(x)} ${esc(x.name)}</span></label><span class="small soft">${x.date ? when(x.date) : ''}</span></li>`).join('')}</ul>${u.length > 31 ? `<p class="small soft">And ${u.length - 31} more. Open the show to see them all.</p>` : ''}` : ''}
-        <span class="hstack" style="gap:18px"><button type="button" class="link small" data-a="expand" data-id="${esc(it.id)}" aria-expanded="${open}">${open ? 'Show less' : `${u.length - 1} more to watch`}</button>${open ? `<button type="button" class="link small" data-a="tickAll" data-id="${esc(it.id)}">Mark all ${u.length} watched</button>` : ''}</span></div>` : ''}</li>`;
-  };
-  if (tabSet().sort[0]?.key !== 'newest' || tabSet().sort[0].dir !== 'desc') return `<ul class="rows">${list.map(row).join('')}</ul>`;
-  const fresh = i => i.d.newest && L.daysBetween(i.d.newest, today) < 7;
-  return [['Out in the last 7 days', list.filter(fresh)], ['Still to watch', list.filter(i => !fresh(i))]].filter(x => x[1].length)
-    .map(([h, l]) => `<section><h2>${h}</h2><ul class="rows">${l.map(row).join('')}</ul></section>`).join('');
+// A show with its next episode and a tick. Used for what's new in Live, and for everything in Watching.
+function episodeRow(it, eps, { live } = {}) {
+  const e = eps[0], n = eps.length, open = expanded.has(it.id), m = it.mine, id = esc(it.id), todo = m.status === 'todo', last = eps[n - 1];
+  const links = [n > 1 && `<button type="button" class="link small" data-a="expand" data-id="${id}" aria-expanded="${open}">${open ? 'Show less' : live ? `${n - 1} more new` : `${n - 1} more to watch`}</button>`,
+    n > 1 && open && `<button type="button" class="link small" data-a="tickAll" data-id="${id}" ${live ? 'data-k="fresh"' : ''}>Mark all ${n} watched</button>`,
+    live && m.status !== 'watching' && `<button type="button" class="link small" data-a="toWatching" data-id="${id}">Add to Watching</button>`].filter(Boolean);
+  return `<li class="wrap ${live && todo ? (m.pinned ? 'pinned' : 'maybe') : ''}">${openBtn(it, `${title(it.show)}<span>${L.epCode(e)} ${esc(e.name)}</span><span class="tagline">${live && e.e === 1 ? '<span class="flag">New season</span>' : ''}<span>${e.date ? `Out ${when(e.date)}` : 'Out now'}</span>${live && n > 1 && last.date !== e.date ? `<span>Latest ${when(last.date)}</span>` : ''}${onText(it)}${live ? '' : fromText(m) + tagDots(m)}</span>`)}
+    <button type="button" class="tick" data-a="tick" data-id="${id}" data-e="${e.id}" aria-label="Mark ${esc(it.show.name)} ${L.epCode(e)} watched">${icon('check')}</button>
+    ${links.length ? `<div class="more">${open && n > 1 ? `<ul class="eps">${eps.slice(1, 31).map(x => `<li><label><input type="checkbox" data-c="ep" data-id="${id}" data-e="${x.id}"><span class="t">${L.epCode(x)} ${esc(x.name)}</span></label><span class="small soft">${x.date ? when(x.date) : ''}</span></li>`).join('')}</ul>${n > 31 ? `<p class="small soft">And ${n - 31} more. Open the show to see them all.</p>` : ''}` : ''}<span class="hstack" style="gap:18px;flex-wrap:wrap">${links.join('')}</span></div>` : ''}${live ? '' : rowFace(it)}</li>`;
+}
+const watchingRow = it => it.d.unwatched.length ? episodeRow(it, it.d.unwatched) : allRow(it);
+const freshFirst = list => list.filter(i => i.d.fresh.length).sort((a, b) => b.d.fresh.at(-1).date.localeCompare(a.d.fresh.at(-1).date));
+function liveList(list) {
+  const fresh = freshFirst(list);
+  return (fresh.length ? `<section><h2>New</h2><ul class="rows">${fresh.map(i => episodeRow(i, i.d.fresh, { live: true })).join('')}</ul></section>` : '') + upcomingList(list);
 }
 function whatsOn(r) { return r.own ? 'Date you added' : r.eps?.length ? L.epRange(r.eps) + (r.eps.length === 1 && r.eps[0].name && !/^(episode \d+|tba|tbd)$/i.test(r.eps[0].name) ? ` ${r.eps[0].name}` : '') : `Season ${r.season}`; }
 function upcomingList(list) {
@@ -342,7 +351,7 @@ function upcomingList(list) {
       ${row(r.it, `${title(r.it.show)}<span>${esc(whatsOn(r))}</span><span class="tagline">${todo ? '<span><strong>To watch</strong></span>' : ''}${r.premiere ? '<span class="flag">Season start</span>' : ''}${r.finale ? '<span class="flag fin">Season finale</span>' : ''}${freshNews(r.it) && r.season === r.it.mine.news.season ? '<span class="flag fresh">Date just announced</span>' : ''}${r.then ? `<span>then ${r.then} more to ${fmt(r.until)}</span>` : ''}${onText(r.it)}</span>`)}</li>`;
   }).join('')}</ul></section>`).join('');
 }
-const progressText = it => { const { out, unwatched, nextAir } = it.d; return !out.length ? '' : it.d.seenCount && unwatched.length ? `${unwatched.length} left` : !unwatched.length && it.mine.status === 'watching' ? (nextAir ? `Caught up, next ${when(nextAir)}` : 'Caught up') : ''; };
+const progressText = it => { const { out, unwatched, nextAir, fresh } = it.d; return !out.length ? '' : it.mine.status === 'watched' && fresh.length ? `${fresh.length} new to watch` : it.d.seenCount && unwatched.length ? `${unwatched.length} left` : !unwatched.length && it.mine.status === 'watching' ? (nextAir ? `Caught up, next ${when(nextAir)}` : 'Caught up') : ''; };
 function allRow(it) {
   const { mine: m, show: s } = it;
   return `<li class="wrap">${openBtn(it, `${title(s)}<span class="tagline">${kind(set.tab) === 'watching' ? '' : `<span><strong>${L.STATUSES[m.status]}</strong></span>`}${m.rewatch ? again('To rewatch') : ''}${progressText(it) ? `<span>${progressText(it)}</span>` : ''}</span>
@@ -392,6 +401,7 @@ function menuSheet(id) {
     return [it.show.name, `<div class="menu">${['paused', 'dropped'].includes(m.status) ? btn('mMove', 'Add to Watching', 'main', 'data-v="watching"') : ''}
       ${m.rewatch ? opt('mRewatched', 'I’ve rewatched it') + opt('mRewatch', 'Take off To watch') : canRewatch(it) ? opt('mRewatch', `${icon('again')}Add to To watch for a rewatch`, 'main') : ''}
       ${opt('mOpen', 'Open')}
+      ${kind(set.tab) === 'live' && it.d.fresh.length ? opt('mClear', 'Clear from New') : ''}
       ${inTab(it, set.tab) ? opt('mHide', isHidden(it) ? `Unhide in ${esc(nameOf(set.tab))}` : `Hide from ${esc(nameOf(set.tab))}`) : ''}
       <div class="picks two2">${m.status === 'paused' ? '' : btn('mMove', 'Pause', '', 'data-v="paused"')}${m.status === 'dropped' ? '' : btn('mMove', 'Drop', '', 'data-v="dropped"')}</div>
       <div class="f" style="margin:10px 0"><span class="lab">Move to</span><div class="seg">${['watching', 'watched', 'todo'].filter(k => k !== m.status && !(k === 'todo' && canRewatch(it)) && !(k === 'watching' && ['paused', 'dropped'].includes(m.status))).map(k => `<button type="button" class="chip" data-a="mMove" data-v="${k}">${L.STATUSES[k]}</button>`).join('')}</div></div>
@@ -690,8 +700,8 @@ function exportSheet() {
   openSheet({ kind: 'export', inc: { rating: true, tags: true, from: true, notes: false }, view() {
     const n = visible(tab).length;
     return [`Export ${nameOf(tab)}`, `<p>${plural(n, 'show')}, exactly as filtered and sorted now.</p><div style="margin:14px 0">${[['rating', 'My stars and lightbulbs'], ['tags', 'My tags'], ['from', 'Who recommended it'], ['notes', 'My notes']].map(([k, l]) => `<label class="set-row"><input type="checkbox" data-c="expInc" data-v="${k}" ${this.inc[k] ? 'checked' : ''}>${l}</label>`).join('')}</div>
-      <div class="chips">${btn('expCopy', 'Copy as text', 'main')}${btn('expText', 'Text file')}${btn('expCsv', 'Spreadsheet (CSV)')}${kind(tab) === 'upcoming' ? btn('expIcs', 'Calendar file') : ''}</div>
-      ${kind(tab) === 'upcoming' ? '<p class="small soft" style="margin-top:14px">The calendar file includes every dated episode for these shows. Open it in your calendar app to get reminders.</p>' : '<p class="small soft" style="margin-top:14px">The text version can be pasted back into the app, on this or another device.</p>'}`, DONE];
+      <div class="chips">${btn('expCopy', 'Copy as text', 'main')}${btn('expText', 'Text file')}${btn('expCsv', 'Spreadsheet (CSV)')}${kind(tab) === 'live' ? btn('expIcs', 'Calendar file') : ''}</div>
+      ${kind(tab) === 'live' ? '<p class="small soft" style="margin-top:14px">The calendar file includes every dated episode for these shows. Open it in your calendar app to get reminders.</p>' : '<p class="small soft" style="margin-top:14px">The text version can be pasted back into the app, on this or another device.</p>'}`, DONE];
   } });
 }
 const tagNames = m => m.tags.map(id => tags.find(t => t.id === id)?.name).filter(Boolean);
@@ -699,17 +709,16 @@ function exportText(inc) {
   const extras = it => [inc.rating && it.mine.rating && `${it.mine.rating}/5 stars`, inc.rating && it.mine.bulbs && L.BULBS[it.mine.bulbs], inc.tags && tagNames(it.mine).join(', '), inc.from && it.mine.from?.length && `from ${it.mine.from.join(', ')}`, inc.notes && it.mine.notes.replace(/\s*\n\s*/g, ' ')].filter(Boolean);
   const name = it => it.show.name + (it.show.year ? ` (${it.show.year})` : '');
   const line = (it, more = []) => { const x = [...more, ...extras(it)]; return name(it) + (x.length ? ` – ${x.join('; ')}` : ''); };
-  if (kind(set.tab) === 'upcoming') return Object.entries(upcomingRows(visible())).filter(([, r]) => r.length).map(([h, rows]) => `${h}:\n${rows.map(r => line(r.it, [r.date ? `${fmt(r.date)}, ${whatsOn(r)}` : `Season ${r.season}`])).join('\n')}`).join('\n\n');
-  if (kind(set.tab) === 'new') return visible().map(it => line(it, [`${plural(it.d.unwatched.length, 'episode')} from ${L.epCode(it.d.unwatched[0])}`])).join('\n');
+  if (kind(set.tab) === 'live') return [...(freshFirst(visible()).length ? [`New:\n${freshFirst(visible()).map(it => line(it, [L.epRange(it.d.fresh)])).join('\n')}`] : []), ...Object.entries(upcomingRows(visible())).filter(([, r]) => r.length).map(([h, rows]) => `${h}:\n${rows.map(r => line(r.it, [r.date ? `${fmt(r.date)}, ${whatsOn(r)}` : `Season ${r.season}`])).join('\n')}`)].join('\n\n');
   return visible().map(it => line(it)).join('\n');
 }
 function exportCSV(inc) {
-  const up = kind(set.tab) === 'upcoming';
+  const up = kind(set.tab) === 'live';
   const base = ['Title', 'Year', 'List', 'Genres', 'Type', 'Streaming in Ireland', 'Lightbulbs', 'Episodes watched', 'Episodes out', 'Last watched', 'Newest episode', 'Next air date'];
   const extra = [inc.rating && 'My rating', inc.tags && 'Tags', inc.from && 'Recommended by', inc.notes && 'Notes'].filter(Boolean);
   const row = ({ show: s, mine: m, d }) => [s.name, s.year, L.STATUSES[m.status], s.genres.join('; '), s.type, L.servicesOf({ show: s, mine: m }).join('; '), m.bulbs || '', d.seenCount, d.out.length, d.lastWatched ? L.isoDate(new Date(d.lastWatched)) : '', d.newest, d.nextAir,
     ...(inc.rating ? [m.rating || ''] : []), ...(inc.tags ? [tagNames(m).join('; ')] : []), ...(inc.from ? [(m.from || []).join('; ')] : []), ...(inc.notes ? [m.notes] : [])];
-  const rows = up ? visible().flatMap(it => [...it.d.upcoming.dated.map(x => [x.date, whatsOn(x), ...row(it)]), ...it.d.upcoming.undated.map(n => ['', `Season ${n}`, ...row(it)])]).sort((a, b) => (a[0] || '9').localeCompare(b[0] || '9')) : visible().map(row);
+  const rows = up ? visible().flatMap(it => [...it.d.fresh.map(e => [e.date, `${L.epCode(e)} ${e.name}`.trim(), ...row(it)]), ...it.d.upcoming.dated.map(x => [x.date, whatsOn(x), ...row(it)]), ...it.d.upcoming.undated.map(n => ['', `Season ${n}`, ...row(it)])]).sort((a, b) => (a[0] || '9').localeCompare(b[0] || '9')) : visible().map(row);
   return L.toCSV([[...(up ? ['Date', 'What'] : []), ...base, ...extra], ...rows]);
 }
 const snapshot = () => ({ app: 'tv-watchlist', version: 1, made: new Date().toISOString(), shows: [...items.values()].map(({ id, show, mine }) => ({ id, show, mine })), tags, people: faces, settings: set });
@@ -732,18 +741,21 @@ function readBackup(raw) { // rebuild every field, so a damaged or edited file c
     }), mine: L.newMine({
       status: L.STATUSES[m.status] ? m.status : 'watching', rating: Math.min(5, Math.max(0, num(m.rating) || 0)), tags: (Array.isArray(m.tags) ? m.tags : []).filter(t => tg.some(x => x.id === t)), from: L.parsePeople((Array.isArray(m.from) ? m.from : []).map(n => str(n, 60)).join(',')), notes: str(m.notes, 20000),
       bulbs: L.bulbsFrom(m),
-      ...(m.pinned ? { pinned: true } : {}), ...(Array.isArray(m.others) && m.others.length ? { others: m.others.map(n => str(n, 60)).filter(Boolean) } : {}), ...(m.rewatch ? { rewatch: true } : {}), ...(Array.isArray(m.hidden) && m.hidden.length ? { hidden: m.hidden.filter(x => typeof x === 'string' && /^\w+$/.test(x)) } : {}), recs: (Array.isArray(m.recs) ? m.recs : []).filter(r => typeof r?.who === 'string').map(r => ({ who: str(r.who, 60), bulbs: L.bulbsFrom({ bulbs: r.bulbs }), at: num(r.at) || Date.now() })), service: str(m.service, 100), watched: Object.fromEntries(Object.entries(m.watched || {}).filter(([, t]) => num(t) != null)),
+      ...(m.pinned ? { pinned: true } : {}), ...(Array.isArray(m.others) && m.others.length ? { others: m.others.map(n => str(n, 60)).filter(Boolean) } : {}), ...(m.rewatch ? { rewatch: true } : {}), ...(okDate(m.liveFrom) ? { liveFrom: m.liveFrom } : {}), ...(m.keep ? { keep: true } : {}), ...(Array.isArray(m.hidden) && m.hidden.length ? { hidden: m.hidden.filter(x => typeof x === 'string' && /^\w+$/.test(x)) } : {}), recs: (Array.isArray(m.recs) ? m.recs : []).filter(r => typeof r?.who === 'string').map(r => ({ who: str(r.who, 60), bulbs: L.bulbsFrom({ bulbs: r.bulbs }), at: num(r.at) || Date.now() })), service: str(m.service, 100), watched: Object.fromEntries(Object.entries(m.watched || {}).filter(([, t]) => num(t) != null)),
       lastSet: okDate(m.lastSet), ownDate: okDate(m.ownDate), addedAt: num(m.addedAt) || Date.now(), ...(okPoster(m.poster) ? { poster: m.poster } : {}), ...(num(m.markAll) != null ? { markAll: m.markAll } : {})
     })
   }));
-  for (const x of shows) L.syncRecs(x.mine, x.mine.addedAt);
+  for (const x of shows) { L.syncRecs(x.mine, x.mine.addedAt); liveHidden(x.mine); }
   const ppl = cleanFaces(b.people);
   return { shows, tags: tg, people: ppl, settings: b.settings, made: str(b.made, 40) };
 }
+const liveTab = k => k === 'new' || k === 'upcoming' ? 'live' : k; // they were two tabs before version 8
+const liveHidden = m => { if (Array.isArray(m.hidden)) m.hidden = [...new Set(m.hidden.map(liveTab))]; };
 function mergeSettings(s) { // keep only settings this version understands
   const d = defaults(); if (!s || typeof s !== 'object') return d;
   // 'from' arrived in version 2, so switch it on for settings saved before that
   // and lightbulbs replaced priority in version 3
+  if (!(s.v >= 8)) s = { ...s, tab: liveTab(s.tab), tabs: { ...s.tabs, live: s.tabs?.upcoming }, custom: Array.isArray(s.custom) ? s.custom.map(c => ({ ...c, base: liveTab(c?.base) })) : [], views: Array.isArray(s.views) ? s.views.map(v => ({ ...v, tab: liveTab(v?.tab) })) : [] };
   const key = k => k === 'priority' ? 'bulbs' : k === 'service' ? 'platform' : k; // platform took over from "where I watch it" in version 6
   const keys = (list, defs, dflt) => Array.isArray(list) ? defs.map(f => f.key).filter(k => list.map(key).includes(k) || (k === 'from' && !(s.v >= 2)) || (k === 'seen' && !(s.v >= 4)) || (k === 'score' && !(s.v >= 5)) || (k === 'platform' && !(s.v >= 6)) || (k === 'genre' && defs === L.SORTS && !(s.v >= 6))) : dflt;
   const strs = a => Array.isArray(a) ? a.filter(v => typeof v === 'string') : [];
@@ -755,7 +767,7 @@ function mergeSettings(s) { // keep only settings this version understands
   const isTab = k => Object.hasOwn(TABS, k ?? '') || mine.some(c => c.id === k);
   const looks = x => ({ layout: x?.layout === 'grid' ? 'grid' : 'rows', showBulbs: x?.showBulbs !== false, showStars: x?.showStars !== false, upcomingTodo: !!x?.upcomingTodo });
   const one = (k, base) => ({ f: filt(s.tabs?.[k]?.f), sort: sort(s.tabs?.[k]?.sort, d.tabs[base].sort), group: grp(s.tabs?.[k]?.group), showHidden: !!s.tabs?.[k]?.showHidden, ...(base === 'watching' && ['paused', 'dropped'].includes(s.tabs?.[k]?.part) ? { part: s.tabs[k].part } : {}) });
-  return { v: 7, offPlatforms: strs(s.offPlatforms), custom: mine, tab: isTab(s.tab) ? s.tab : d.tab, layout: s.layout === 'grid' ? 'grid' : 'rows', upcomingTodo: !!s.upcomingTodo, tone: [1, 2, 3, 4, 5].includes(s.tone) ? s.tone : 0, showBulbs: s.showBulbs !== false, showStars: s.showStars !== false, lastCheck: num(s.lastCheck) || 0, lastBackup: num(s.lastBackup) || 0,
+  return { v: 8, offPlatforms: strs(s.offPlatforms), custom: mine, tab: isTab(s.tab) ? s.tab : d.tab, layout: s.layout === 'grid' ? 'grid' : 'rows', upcomingTodo: !!s.upcomingTodo, tone: [1, 2, 3, 4, 5].includes(s.tone) ? s.tone : 0, showBulbs: s.showBulbs !== false, showStars: s.showStars !== false, lastCheck: num(s.lastCheck) || 0, lastBackup: num(s.lastBackup) || 0,
     filters: keys(s.filters, L.FILTERS, d.filters), sorts: keys(s.sorts, L.SORTS, d.sorts).filter(k => s.v >= 6 || k !== 'from'),
     tabs: Object.fromEntries([...Object.keys(TABS).map(k => [k, one(k, k)]), ...mine.map(c => [c.id, { ...one(c.id, c.base), ...looks(s.tabs?.[c.id]) }])]),
     views: (Array.isArray(s.views) ? s.views : []).filter(v => isTab(v?.tab) && /^[\w-]+$/.test(v.id)).map(v => ({ id: v.id, tab: v.tab, name: str(v.name, 40), f: filt(v.f), sort: sort(v.sort, []), group: grp(v.group) })),
@@ -770,7 +782,7 @@ function restoreSheet(b) {
 async function loadAll(b) { // write first, then swap what's on screen
   const s = mergeSettings(b.settings);
   await DB.replaceAll(b.shows, { tags: b.tags, people: b.people, settings: s, beforeRestore: snapshot() });
-  tags = b.tags; faces = b.people; set = s; items = new Map(b.shows.map(x => { rederive(x); return [x.id, x]; }));
+  tags = b.tags; faces = b.people; set = s; items = new Map(b.shows.map(x => { rederive(x); settle(x); return [x.id, x]; }));
   giveIcons();
 }
 
@@ -870,7 +882,9 @@ const A = {
   layout() { look().layout = look().layout === 'rows' ? 'grid' : 'rows'; saveSet(); renderList(); },
   undo() { const u = toastUndo; $('#toast').classList.remove('on'); toastUndo = null; u?.(); },
   tick(e) { const it = items.get(e.id); tick(it, epsOf(it, e.e), true); },
-  tickAll(e) { const it = items.get(e.id); tick(it, it.d.unwatched, true); expanded.delete(e.id); },
+  toWatching: e => setStatus(items.get(e.id), 'watching'),
+  mClear() { const it = cur(); closeSheet(); act(it, m => { m.liveFrom = today; }, `${it.show.name} cleared from New`); },
+  tickAll(e) { const it = items.get(e.id); tick(it, e.k === 'fresh' ? it.d.fresh : it.d.unwatched, true); expanded.delete(e.id); },
   expand(e) { expanded.has(e.id) ? expanded.delete(e.id) : expanded.add(e.id); renderList(); },
   toStars(e) { if (e.id) { rating = e.id; renderList(); $(`#list [data-a=rowStars][data-id="${CSS.escape(e.id)}"]`)?.focus({ preventScroll: true }); } else { sheet.starring = true; renderSheet(); } },
   rowStars(e) { rating = null; const it = items.get(e.id), n = toggle(it.mine.rating, e.v); act(it, m => { m.rating = n; }, `${it.show.name}: ${n ? `${n} stars` : 'no stars'}`); refocus('rowStars', e); },
@@ -1109,7 +1123,7 @@ try {
   tmdbKey = await DB.getKV('tmdbKey') || '';
   const [shows, s, t, f] = await Promise.all([DB.allShows(), DB.getKV('settings'), DB.getKV('tags'), DB.getKV('people')]);
   set = mergeSettings(s); tags = t || []; faces = cleanFaces(f);
-  for (const it of shows) { it.mine.bulbs = L.bulbsFrom(it.mine); delete it.mine.priority; const several = it.mine.from?.length > 1; L.syncRecs(it.mine, it.mine.addedAt); rederive(it); items.set(it.id, it); if (several) DB.putShow(it).catch(failed); }
+  for (const it of shows) { it.mine.bulbs = L.bulbsFrom(it.mine); delete it.mine.priority; const several = it.mine.from?.length > 1; L.syncRecs(it.mine, it.mine.addedAt); liveHidden(it.mine); rederive(it); items.set(it.id, it); if (settle(it) || several) DB.putShow(it).catch(failed); }
   giveIcons();
   render();
   navigator.storage?.persist?.();

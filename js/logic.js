@@ -55,6 +55,11 @@ export function derive(show, mine, today) {
   const d = { out, unwatched, future, newest, lastWatched, seenCount };
   d.upcoming = upcoming(show, mine, today, future, out);
   d.nextAir = d.upcoming.dated[0]?.date || null;
+  // Up to date with everything out, and the season isn't still running: done until there's another one.
+  d.seasonDone = out.length > 0 && !unwatched.length && !d.upcoming.midSeason;
+  // New to you: came out after you started following the show, or since you last moved it to a list.
+  const since = mine.liveFrom || addDays(isoDate(new Date(mine.addedAt || Date.now())), -8);
+  d.fresh = unwatched.filter(e => e.date && e.date > since);
   d.progress = mine.status === 'watched' && !unwatched.length ? 'caughtup'
     : seenCount === 0 ? 'unstarted' : unwatched.length ? 'partway' : 'caughtup';
   return d;
@@ -85,7 +90,7 @@ function upcoming(show, mine, today, future, out) {
   // Still going, but the rest of its dates aren't out. The 60 days stop a wrong episode count hiding a renewal for good.
   const ongoing = here.length > 0 && newest >= addDays(today, -60) &&
     ((seasons.find(s => s.n === lastOut)?.count || 0) > here.length || (show.episodes || []).some(e => e.s === lastOut && !here.includes(e)));
-  return { dated: shown, undated: shown.length || ongoing || !undated.length ? [] : [Math.min(...undated)] };
+  return { midSeason: ongoing || future.some(e => e.s === lastOut), dated: shown, undated: shown.length || ongoing || !undated.length ? [] : [Math.min(...undated)] };
 }
 
 export function epRange(eps) {
