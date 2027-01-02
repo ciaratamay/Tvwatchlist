@@ -3,7 +3,7 @@ import * as DB from './db.js';
 import * as TV from './tvmaze.js';
 import * as ST from './tmdb.js';
 
-const VERSION = '2027-01-02 v11'; // must match version.txt: when that file changes, open apps update themselves
+const VERSION = '2027-01-02 v12'; // must match version.txt: when that file changes, open apps update themselves
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const icon = n => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
@@ -13,7 +13,7 @@ const TABS = { live: 'Live', watching: 'Watching', todo: 'To watch', all: 'All s
 const DAY = 864e5;
 
 const defaults = () => ({
-  v: 9, tab: 'live', layout: 'rows', upcomingTodo: true, myZone: false, showBulbs: true, showStars: true, lastCheck: 0, lastBackup: 0,
+  v: 9, tab: 'live', layout: 'rows', upcomingTodo: true, showBulbs: true, showStars: true, lastCheck: 0, lastBackup: 0,
   filters: L.FILTERS.filter(f => !f.off).map(f => f.key), sorts: L.SORTS.filter(s => !s.off).map(s => s.key),
   tabs: {
     live: { f: L.newFilter(), sort: [] },
@@ -30,7 +30,7 @@ let checking = '', installEvt = null;
 const failed = e => { console.error(e); toast("That didn't save. Your device may be out of storage."); };
 const saveSet = () => DB.setKV('settings', set).catch(failed);
 const saveTags = () => DB.setKV('tags', tags).catch(failed);
-const rederive = it => { L.setDates(it.show, set.myZone); it.d = L.derive(it.show, it.mine, today); };
+const rederive = it => { it.d = L.derive(it.show, it.mine, today); };
 function save(it) { L.syncRecs(it.mine); rederive(it); items.set(it.id, it); return DB.putShow(it).catch(failed); }
 // Seen everything that's out and the season is over: it counts as watched. It comes back in Live when there's more.
 function settle(it) {
@@ -93,7 +93,7 @@ async function refresh(it, urgent) {
 async function checkAll(force) {
   if (checking || !navigator.onLine) { if (force && !checking) toast("You're offline. Try again when you're connected."); return; }
   const linked = [...items.values()].filter(i => i.show.tvmazeId);
-  let due = linked.filter(i => !i.show.fetchedAt || (set.myZone && !i.show.timed)); // shows saved before version 11 have no air times yet
+  let due = linked.filter(i => !i.show.fetchedAt);
   checking = 'Checking for new dates';
   renderTools();
   let bad = 0;
@@ -107,7 +107,6 @@ async function checkAll(force) {
           (i.show.status !== 'Ended' && Date.now() - i.show.fetchedAt > 7 * DAY)));
       }
     }
-    due = [...new Set(due)];
     for (let n = 0; n < due.length; n++) {
       checking = `Updating ${n + 1} of ${due.length}`; renderTools();
       try { await refresh(due[n]); } catch (e) { if (e.status !== 404) { bad++; if (!navigator.onLine || bad > 4) break; } }
@@ -278,7 +277,7 @@ function renderTools() {
     ${kd === 'live' ? '' : btn('sorts', rule ? `Sort: ${esc(rule.dir === 'desc' && L.sortDef(rule.key).flipped || L.sortDef(rule.key).label)}` : 'Sort')}
   </div>
   <div>${kd === 'watching' ? `<div class="parts" role="group" aria-label="Which shows">${[['', 'Watching'], ['paused', 'Paused'], ['dropped', 'Dropped']].map(([k, l]) => { const on = (t.part || '') === k, c = [...items.values()].filter(i => i.mine.status === (k || 'watching') && (t.showHidden || !isHidden(i))).length; return `<button type="button" data-a="part" data-v="${k}" aria-pressed="${on}">${l} <span class="n">${c}</span></button>`; }).join('')}</div>` : ''}</div>
-  <div>${kd === 'live' ? `<label class="set-row"><input type="checkbox" data-c="upTodo" ${look().upcomingTodo ? 'checked' : ''}>Include To watch shows (${[...items.values()].filter(i => i.mine.status === 'todo' && (isComing(i) || i.d.fresh.length)).length})</label><label class="set-row"><input type="checkbox" data-c="myZone" ${set.myZone ? 'checked' : ''}>Adjust available dates to my time zone</label>` : ''}</div>
+  <div>${kd === 'live' ? `<label class="set-row"><input type="checkbox" data-c="upTodo" ${look().upcomingTodo ? 'checked' : ''}>Include To watch shows (${[...items.values()].filter(i => i.mine.status === 'todo' && (isComing(i) || i.d.fresh.length)).length})</label>` : ''}</div>
   ${views.length ? `<div class="chips row" aria-label="Saved views">${views.map(v => `<button type="button" class="chip" data-a="useView" data-id="${v.id}">${esc(v.name)}</button>`).join('')}</div>` : ''}
   ${quick.length && set.filters.includes('tags') ? `<div class="chips row" aria-label="Tags">${quick.map(x => chip('tags', x.id, g)).join('')}</div>` : ''}
   ${others.length || grp ? `<div class="chips row" aria-label="Active filters">${grp ? `<button type="button" class="chip inc" data-a="group" data-v="" aria-label="Stop grouping">Grouped by ${L.GROUPS[grp].toLowerCase()} <span aria-hidden="true">×</span></button>` : ''}${others.map(([k, v, c]) => `<button type="button" class="chip ${c}" data-a="unfilter" data-k="${k}" data-v="${esc(v)}" aria-label="Remove filter ${esc(L.optionName(k, v, tags))}">${k === 'score' && v !== 'none' ? `Rated ${v} ${L.SCORE_MODES[t.f.groups.score.mode]}` : k === 'from' && v !== 'none' ? withIcon(v) : esc(L.optionName(k, v, tags))} <span aria-hidden="true">×</span></button>`).join('')}</div>` : ''}`);
@@ -697,7 +696,7 @@ function settingsSheet(jump) {
       ${people().length ? `<h3>People who recommend shows</h3>${people().map((n, i) => `<div class="set-row"><button type="button" class="icon face1" data-a="iconFor" data-k="p${i}" data-v="${esc(n)}" aria-label="Change icon for ${esc(n)}">${esc(iconOf(n))}</button><input type="text" id="pp${i}" data-c="person" data-v="${esc(n)}" value="${esc(n)}" maxlength="60" aria-label="Name"><span class="small soft">${all.filter(x => x.mine.from?.includes(n)).length}</span><button type="button" class="link small" data-a="personDel" data-v="${esc(n)}" aria-label="Remove ${esc(n)}">Remove</button></div>${this.iconAt === `p${i}` ? iconGrid(n) : ''}`).join('')}` : ''}
       <h3>So far</h3><p>${plural(all.filter(i => i.mine.status === 'watched').length, 'show')} finished, ${plural(eps, 'episode')} watched${mins ? `, about ${plural(Math.round(mins / 60), 'hour')}` : ''}${avg ? `. Your average rating is ${avg}` : ''}.</p>
       ${installEvt ? `<h3>Install</h3>${btn('install', 'Install TV watchlist on this device')}` : ''}
-      <h3>Credits</h3><p>Show data and posters come from <a href="https://www.tvmaze.com" target="_blank" rel="noopener" style="color:inherit">TVmaze</a>, licensed under <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener" style="color:inherit">CC BY-SA 4.0</a>. Dates are the original broadcast dates, unless you adjust them to your time zone in Live.</p><p style="margin-top:8px">Streaming data comes from <a href="https://www.justwatch.com/ie" target="_blank" rel="noopener" style="color:inherit">JustWatch</a>, through TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.</p><p class="small soft" style="margin-top:10px">Version ${VERSION}</p></div>`, DONE];
+      <h3>Credits</h3><p>Show data and posters come from <a href="https://www.tvmaze.com" target="_blank" rel="noopener" style="color:inherit">TVmaze</a>, licensed under <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener" style="color:inherit">CC BY-SA 4.0</a>. Air dates are the original broadcast dates.</p><p style="margin-top:8px">Streaming data comes from <a href="https://www.justwatch.com/ie" target="_blank" rel="noopener" style="color:inherit">JustWatch</a>, through TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.</p><p class="small soft" style="margin-top:10px">Version ${VERSION}</p></div>`, DONE];
   } });
   DB.getKV('beforeRestore').then(b => { if (b && sheet?.kind === 'settings') { sheet.undo = true; renderSheet(); } });
   if (jump) $('#custom')?.scrollIntoView();
@@ -748,8 +747,8 @@ function readBackup(raw) { // rebuild every field, so a damaged or edited file c
     id: str(String(id), 60), show: blankShow({
       tvmazeId: num(s.tvmazeId), name: str(s.name, 300), year: num(s.year), endYear: num(s.endYear), poster: okPoster(s.poster), network: str(s.network, 200), ...(typeof s.imdb === 'string' ? { imdb: str(s.imdb, 20), tvdb: num(s.tvdb) } : {}), ...(s.stream && Array.isArray(s.stream.list) ? { stream: { at: num(s.stream.at) || 0, id: num(s.stream.id), list: s.stream.list.map(x => str(x, 80)).filter(Boolean), link: /^https:\/\/www\.themoviedb\.org\//.test(s.stream.link) ? str(s.stream.link, 300) : '' } } : {}), status: str(s.status, 40), type: str(s.type, 60),
       genres: (Array.isArray(s.genres) ? s.genres : []).map(g => str(g, 60)).filter(Boolean), language: str(s.language, 60), runtime: num(s.runtime), score: num(s.score), summary: str(s.summary, 20000),
-      url: /^https:\/\/(www\.)?tvmaze\.com\//.test(s.url) ? s.url : null, updated: num(s.updated) || 0, fetchedAt: num(s.fetchedAt) || 0, ...(s.timed ? { timed: true } : {}),
-      episodes: (Array.isArray(s.episodes) ? s.episodes : []).filter(e => e && /^[\w.-]+$/.test(String(e.id))).map(e => ({ id: e.id, s: num(e.s) || 1, e: num(e.e), name: str(e.name, 400), date: okDate(e.date), ...(okDate(e.air) && typeof e.at === 'string' && !isNaN(Date.parse(e.at)) ? { air: e.air, at: e.at } : {}), ...(e.out ? { out: true } : {}) })),
+      url: /^https:\/\/(www\.)?tvmaze\.com\//.test(s.url) ? s.url : null, updated: num(s.updated) || 0, fetchedAt: num(s.fetchedAt) || 0,
+      episodes: (Array.isArray(s.episodes) ? s.episodes : []).filter(e => e && /^[\w.-]+$/.test(String(e.id))).map(e => ({ id: e.id, s: num(e.s) || 1, e: num(e.e), name: str(e.name, 400), date: okDate(e.air || e.date), ...(e.out ? { out: true } : {}) })),
       seasons: (Array.isArray(s.seasons) ? s.seasons : []).filter(x => num(x?.n) != null).map(x => ({ n: x.n, premiere: okDate(x.premiere), count: num(x.count) }))
     }), mine: L.newMine({
       status: L.STATUSES[m.status] ? m.status : 'watching', rating: Math.min(5, Math.max(0, num(m.rating) || 0)), tags: (Array.isArray(m.tags) ? m.tags : []).filter(t => tg.some(x => x.id === t)), from: L.parsePeople((Array.isArray(m.from) ? m.from : []).map(n => str(n, 60)).join(',')), notes: str(m.notes, 20000),
@@ -781,7 +780,7 @@ function mergeSettings(s) { // keep only settings this version understands
   const looks = x => ({ layout: x?.layout === 'grid' ? 'grid' : 'rows', showBulbs: x?.showBulbs !== false, showStars: x?.showStars !== false, upcomingTodo: !!x?.upcomingTodo });
   const one = (k, base) => ({ f: filt(s.tabs?.[k]?.f), sort: sort(s.tabs?.[k]?.sort, d.tabs[base].sort), group: grp(s.tabs?.[k]?.group), showHidden: !!s.tabs?.[k]?.showHidden, ...(base === 'watching' && ['paused', 'dropped'].includes(s.tabs?.[k]?.part) ? { part: s.tabs[k].part } : {}) });
   return { v: 9, offPlatforms: strs(s.offPlatforms), custom: mine, tab: isTab(s.tab) ? s.tab : d.tab, layout: s.layout === 'grid' ? 'grid' : 'rows', upcomingTodo: s.v >= 9 ? !!s.upcomingTodo : true, // on by default since version 9
-    myZone: !!s.myZone,     tone: [1, 2, 3, 4, 5].includes(s.tone) ? s.tone : 0, showBulbs: s.showBulbs !== false, showStars: s.showStars !== false, lastCheck: num(s.lastCheck) || 0, lastBackup: num(s.lastBackup) || 0,
+     tone: [1, 2, 3, 4, 5].includes(s.tone) ? s.tone : 0, showBulbs: s.showBulbs !== false, showStars: s.showStars !== false, lastCheck: num(s.lastCheck) || 0, lastBackup: num(s.lastBackup) || 0,
     filters: keys(s.filters, L.FILTERS, d.filters), sorts: keys(s.sorts, L.SORTS, d.sorts).filter(k => s.v >= 6 || k !== 'from'),
     tabs: Object.fromEntries([...Object.keys(TABS).map(k => [k, one(k, k)]), ...mine.map(c => [c.id, { ...one(c.id, c.base), ...looks(s.tabs?.[c.id]) }])]),
     views: (Array.isArray(s.views) ? s.views : []).filter(v => isTab(v?.tab) && /^[\w-]+$/.test(v.id)).map(v => ({ id: v.id, tab: v.tab, name: str(v.name, 40), f: filt(v.f), sort: sort(v.sort, []), group: grp(v.group) })),
@@ -1039,7 +1038,6 @@ const C = { // changes to fields
   },
   useSort(e, el) { set.sorts = L.SORTS.map(f => f.key).filter(k => k === e.v ? el.checked : set.sorts.includes(k)); saveSet(); },
   showBulbs(e, el) { look().showBulbs = el.checked; redraw(); }, showStars(e, el) { look().showStars = el.checked; redraw(); }, showHidden(e, el) { tabSet().showHidden = el.checked; redraw(); },
-  myZone(e, el) { set.myZone = el.checked; items.forEach(rederive); redraw(); if (el.checked && [...items.values()].some(i => i.show.tvmazeId && !i.show.timed)) { const go = () => checking ? setTimeout(go, 500) : checkAll(); go(); } },
   upTodo(e, el) { look().upcomingTodo = el.checked; redraw(); },
   tabName(e, el) { const c = custom(e.v), v = el.value.trim(); if (!c) return; if (!v) { el.value = c.name; toast('A tab needs a name.'); return; } c.name = v; saveSet(); renderTop(); },
   tagName(e, el) { const t = tags.find(x => x.id === e.v), v = el.value.trim(); if (!t) return; if (!v || tags.some(x => x !== t && x.name.toLowerCase() === v.toLowerCase())) { el.value = t.name; toast(v ? 'You already have a tag with that name.' : 'A tag needs a name.'); return; } t.name = v; saveTags(); },
@@ -1138,6 +1136,7 @@ try {
   tmdbKey = await DB.getKV('tmdbKey') || '';
   const [shows, s, t, f] = await Promise.all([DB.allShows(), DB.getKV('settings'), DB.getKV('tags'), DB.getKV('people')]);
   set = mergeSettings(s); tags = t || []; faces = cleanFaces(f);
+  for (const it of shows) for (const e of it.show.episodes || []) if (e.air) { e.date = e.air; delete e.air; delete e.at; } // version 11 could shift dates to your time zone: put them back
   for (const it of shows) { it.mine.bulbs = L.bulbsFrom(it.mine); delete it.mine.priority; const several = it.mine.from?.length > 1; L.syncRecs(it.mine, it.mine.addedAt); liveHidden(it.mine); rederive(it); items.set(it.id, it); if (settle(it) || several) DB.putShow(it).catch(failed); }
   giveIcons();
   render();

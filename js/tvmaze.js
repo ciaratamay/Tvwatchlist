@@ -44,10 +44,7 @@ export async function searchShows(q) {
 export async function loadShow(id, urgent) {
   const [s, seasons] = await Promise.all([call(`/shows/${id}?embed=episodes`, urgent), call(`/shows/${id}/seasons`, urgent)]);
   const show = toShow(s);
-  show.episodes = (s._embedded?.episodes || []).map(e => ({ id: e.id, s: e.season, e: e.number, name: e.name || '', date: e.airdate || null,
-    // With no air time listed, the stamp is just midday as a placeholder, so there's nothing to convert.
-    ...(e.airdate && e.airtime && e.airstamp ? { air: e.airdate, at: e.airstamp } : {}) }));
-  show.timed = true;
+  show.episodes = (s._embedded?.episodes || []).map(e => ({ id: e.id, s: e.season, e: e.number, name: e.name || '', date: e.airdate || null }));
   show.seasons = seasons.map(x => ({ n: x.number, premiere: x.premiereDate || null, count: x.episodeOrder || null }));
   show.fetchedAt = Date.now();
   return show;
