@@ -39,6 +39,10 @@ export function syncRecs(m, now = Date.now()) {
 export const faceOf = m => m.rating ? 'stars' : 'bulbs';
 
 /* ---------- derived facts about one show ---------- */
+// Put each episode on the day it airs where you are, or back on its original date. Only possible where the exact time is known.
+export function setDates(show, local) {
+  for (const e of show.episodes || []) if (e.at) e.date = local ? isoDate(new Date(e.at)) : e.air;
+}
 export function derive(show, mine, today) {
   const eps = show.episodes || [];
   let lastAired = -1;
@@ -92,7 +96,7 @@ function upcoming(show, mine, today, future, out) {
   const undated = [];
   for (const s of seasons) {
     if (s.premiere && s.premiere > today) {
-      if (!dated.some(d => d.season === s.n)) dated.push({ date: s.premiere, eps: [], season: s.n, premiere: true });
+      if (!dated.some(d => d.season === s.n) && !out.some(e => e.s === s.n)) dated.push({ date: s.premiere, eps: [], season: s.n, premiere: true });
     } else if (!s.premiere && s.n > lastOut && !future.some(e => e.s === s.n)) undated.push(s.n);
   }
   if (mine.ownDate && mine.ownDate > today) dated.push({ date: mine.ownDate, eps: [], own: true });
